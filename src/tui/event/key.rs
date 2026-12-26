@@ -70,6 +70,10 @@ impl From<event::KeyEvent> for Key {
         ..
       } => Key::Enter,
       event::KeyEvent {
+        code: event::KeyCode::BackTab,
+        ..
+      } => Key::BackTab,
+      event::KeyEvent {
         code: event::KeyCode::Tab,
         ..
       } => Key::Tab,

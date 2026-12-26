@@ -31,6 +31,25 @@ pub enum PlaybackOwner {
   None,
 }
 
+/// TrackChanged supplies a typed URI, Playing usually leaves just its base62
+/// id. An absent identity is different from a conflicting one.
+pub(crate) fn native_id_matches(item: &PlayableItem, native_id: Option<&str>) -> Option<bool> {
+  let id = item.id()?;
+  let native = native_id.filter(|s| !s.is_empty())?;
+  Some(native == id.id() || native == id.uri())
+}
+
+impl NativeTrackInfo {
+  pub(crate) fn matches_item(&self, item: &PlayableItem, native_id: Option<&str>) -> bool {
+    let name = match (self.kind, item) {
+      (NativeTrackKind::Episode, PlayableItem::Episode(e)) => &e.name,
+      (NativeTrackKind::Track, PlayableItem::Track(t)) => &t.name,
+      _ => return false,
+    };
+    native_id_matches(item, native_id).unwrap_or_else(|| !name.is_empty() && *name == self.name)
+  }
+}
+
 impl PlaybackOwner {
   /// Whether the native queue slot or a decoded source holds the sink.
   pub(crate) fn owns_local_sink(self) -> bool {
@@ -165,10 +184,15 @@ impl App {
   /// request stays pending while the panel is open and no fetch can go out, and
   /// a closed panel drops it, since opening the panel requests one anyway.
   pub(crate) fn follow_up_next(&mut self, playing_id: Option<&str>) {
+    // Coalesce a Player visit or device transfer with this tick's item change.
+    #[cfg(feature = "tui")]
+    let player = self.sync_player_queue();
+    #[cfg(not(feature = "tui"))]
+    let player = false;
     if !self.up_next_pending {
       return;
     }
-    if !self.view.now_playing_panel {
+    if !self.view.now_playing_panel && !player {
       self.up_next_pending = false;
     } else if self.spotify_connected && self.up_next_can_follow(playing_id) {
       self.up_next_pending = false;
@@ -256,6 +280,7 @@ impl App {
   /// before it pauses librespot.
   #[cfg(any(test, feature = "audio-decode"))]
   pub(crate) fn claim_decoded_sink(&mut self, source: Source) {
+    self.cancel_decoded_seek();
     self.decoded_sink_claim = Some(source);
   }
 
@@ -275,6 +300,7 @@ impl App {
   pub(crate) fn release_decoded_sink_claim(&mut self) {
     #[cfg(any(test, feature = "audio-decode"))]
     {
+      self.cancel_decoded_seek();
       self.decoded_sink_claim = None;
     }
   }
@@ -399,6 +425,83 @@ impl App {
       .and_then(|ctx| ctx.device.id.as_deref())
   }
 
+  /// Only the Spotify item on screen can restrict its transports. A queue
+  /// slot or a newer native TrackChanged supersedes the cached context.
+  pub(crate) fn spotify_controls_context(&self) -> Option<&CurrentPlaybackContext> {
+    if !self.native_context_should_drive() {
+      return None;
+    }
+    #[cfg(feature = "streaming")]
+    if self.native_handed_off()
+      && self.cached_playback_device_id() == self.native_device_id.as_deref()
+    {
+      return None;
+    }
+    let ctx = self.current_playback_context.as_ref()?;
+    if self.playback_owner() == PlaybackOwner::NativeSpotify {
+      if let Some(info) = &self.native_track_info {
+        if !info.matches_item(ctx.item.as_ref()?, self.last_track_id.as_deref()) {
+          return None;
+        }
+      }
+    }
+    Some(ctx)
+  }
+
+  pub(crate) fn spotify_allows(&self, key: rspotify::model::DisallowKey) -> bool {
+    self
+      .spotify_controls_context()
+      .is_none_or(|ctx| !ctx.device.is_restricted && !ctx.actions.disallows.contains(&key))
+  }
+
+  /// The actual toggle direction, or None when the active item forbids it.
+  pub(crate) fn spotify_toggle_will_pause(&self) -> Option<bool> {
+    use rspotify::model::DisallowKey::{Pausing, Resuming};
+    let ctx = self.spotify_controls_context();
+    let playing = !self.native_parked_here()
+      && self
+        .native_is_playing
+        .filter(|_| self.playback_owner() == PlaybackOwner::NativeSpotify)
+        .unwrap_or_else(|| ctx.is_some_and(|c| c.is_playing));
+    self
+      .spotify_allows(if playing { Pausing } else { Resuming })
+      .then_some(playing)
+  }
+
+  pub(crate) fn spotify_allows_repeat_cycle(&self) -> bool {
+    use rspotify::model::{DisallowKey::*, RepeatState};
+    self
+      .spotify_controls_context()
+      .is_none_or(|ctx| match ctx.repeat_state {
+        RepeatState::Off => self.spotify_allows(TogglingRepeatContext),
+        RepeatState::Context => self.spotify_allows(TogglingRepeatTrack),
+        // Connect's Track mode has both flags set. Off clears both.
+        RepeatState::Track => {
+          self.spotify_allows(TogglingRepeatContext) && self.spotify_allows(TogglingRepeatTrack)
+        }
+      })
+  }
+
+  /// Publish identity and progress together. A seek's settle window only
+  /// protects reports from the same item on the same device.
+  pub(crate) fn accept_playback_poll(&mut self, context: CurrentPlaybackContext) {
+    let changed = self.current_playback_context.as_ref().is_none_or(|old| {
+      old.device.id != context.device.id
+        || old.item.as_ref().and_then(PlayableItem::id)
+          != context.item.as_ref().and_then(PlayableItem::id)
+    });
+    let position = context
+      .progress
+      .unwrap_or_default()
+      .num_milliseconds()
+      .max(0);
+    self.current_playback_context = Some(context);
+    if changed && self.playback_owner() == PlaybackOwner::Spotify {
+      self.cancel_pending_seeks();
+      self.song_progress_ms = position as u128;
+    }
+  }
+
   /// An idle poll invalidates the remote device and track. Local playback and
   /// recovery can outlast an idle Spotify Connect response.
   pub(crate) fn clear_idle_spotify_playback(&mut self) {
@@ -410,6 +513,9 @@ impl App {
       if cached_local || self.is_native_streaming_active_for_playback() {
         return;
       }
+    }
+    if self.playback_owner() == PlaybackOwner::Spotify {
+      self.cancel_pending_seeks();
     }
     self.current_playback_context = None;
     self.spotify_context_name = None;
@@ -446,23 +552,15 @@ impl App {
   /// Returns true while the player is connected or reconnecting and it is the
   /// currently active device.
   #[cfg(feature = "streaming")]
-  pub(super) fn is_native_streaming_active_for_playback(&self) -> bool {
-    // Keep routing controls to the native backend during its bounded in-place
-    // reconnect; StreamingPlayer queues Spirc-dependent commands in that window.
-    let player_available = self
-      .streaming_player
-      .as_ref()
-      .is_some_and(|p| p.is_available());
-
-    if !player_available {
+  pub(crate) fn is_native_streaming_active_for_playback(&self) -> bool {
+    if self.native_handed_off() {
       return false;
     }
-
-    // Get native device name from player
-    let native_device_name = self
-      .streaming_player
-      .as_ref()
-      .map(|p| p.device_name().to_lowercase());
+    // Keep routing controls to the native backend during its bounded in-place
+    // reconnect; StreamingPlayer queues Spirc-dependent commands in that window.
+    let Some(player) = self.available_native_player() else {
+      return false;
+    };
 
     // If no context yet (e.g., at startup), use the app state flag which is
     // set when the native streaming device is activated/selected.
@@ -474,24 +572,15 @@ impl App {
     if let (Some(current_id), Some(native_id)) =
       (ctx.device.id.as_ref(), self.native_device_id.as_ref())
     {
-      if current_id == native_id {
-        return true;
-      }
+      return current_id == native_id;
     }
 
     // Fallback: strict name match (case-insensitive), but only while we have
     // fresh native activity or a recent explicit activation. After a recovery,
     // Spotify can keep returning the old "spotatui" device while the new native
     // player is connected but stopped/not active.
-    if let Some(native_name) = native_device_name.as_ref() {
-      let current_device_name = ctx.device.name.to_lowercase();
-      if current_device_name == native_name.as_str() && self.has_fresh_native_activity() {
-        return true;
-      }
-    }
-
-    // No match - not the active device
-    false
+    ctx.device.name.to_lowercase() == player.device_name().to_lowercase()
+      && self.has_fresh_native_activity()
   }
 
   /// Whether Spotify playback is happening on an *external* Connect device

@@ -63,11 +63,11 @@ impl App {
   /// No track is loaded for the native player, e.g. right after startup.
   #[cfg(feature = "streaming")]
   fn native_has_nothing_loaded(&self) -> bool {
-    self
-      .current_playback_context
-      .as_ref()
-      .and_then(|ctx| ctx.item.as_ref())
-      .is_none()
+    self.active_native_item().is_none()
+      && self
+        .spotify_controls_context()
+        .and_then(|ctx| ctx.item.as_ref())
+        .is_none()
   }
 
   /// Hand the sink to a decoded source: park librespot when it owned the
@@ -212,6 +212,9 @@ impl App {
       return;
     }
 
+    let Some(is_playing) = self.spotify_toggle_will_pause() else {
+      return;
+    };
     // Use native streaming player for instant control (bypasses event channel latency)
     #[cfg(feature = "streaming")]
     if self.is_native_streaming_active_for_playback() {
@@ -221,10 +224,6 @@ impl App {
       }
 
       if self.streaming_player.is_some() {
-        let is_playing = self
-          .native_is_playing
-          .or_else(|| self.current_playback_context.as_ref().map(|c| c.is_playing))
-          .unwrap_or(false);
         info!(
           "toggling playback: {}",
           if is_playing { "paused" } else { "playing" }
@@ -238,23 +237,7 @@ impl App {
       }
     }
 
-    // Fallback to API-based playback control for external devices. A parked
-    // backend plays nothing, whatever a stale poll says.
-    let is_playing = if self.native_parked_here() {
-      false
-    } else if self.is_streaming_active {
-      self
-        .native_is_playing
-        .or_else(|| self.current_playback_context.as_ref().map(|c| c.is_playing))
-        .unwrap_or(false)
-    } else {
-      self
-        .current_playback_context
-        .as_ref()
-        .map(|c| c.is_playing)
-        .unwrap_or(false)
-    };
-
+    // Fallback to API-based playback control for external devices.
     if is_playing {
       self.dispatch_spotify_fallback(IoEvent::PausePlayback);
     } else {
@@ -278,6 +261,36 @@ impl App {
     }
   }
 
+  /// Close the gesture window before the serial pump can consume the skip.
+  /// The source clears its normal advance latch on commit or a clamped skip.
+  fn dispatch_decoded_skip(&mut self, event: IoEvent) {
+    #[cfg(not(feature = "audio-decode-queue"))]
+    self.dispatch(event);
+    #[cfg(feature = "audio-decode-queue")]
+    if self.try_dispatch(event) {
+      if let Some(crate::infra::queue::QueueNowPlaying::Decoded(slot)) = &mut self.queue_now {
+        slot.advancing = true;
+        return;
+      }
+      #[cfg(feature = "local-files")]
+      if let Some(s) = &mut self.local_playback {
+        s.advancing = true;
+      }
+      #[cfg(feature = "subsonic")]
+      if let Some(s) = &mut self.subsonic_playback {
+        s.advancing = true;
+      }
+      #[cfg(feature = "qobuz")]
+      if let Some(s) = &mut self.qobuz_playback {
+        s.advancing = true;
+      }
+      #[cfg(feature = "youtube")]
+      if let Some(s) = &mut self.youtube_playback {
+        s.advancing = true;
+      }
+    }
+  }
+
   pub fn previous_track(&mut self) {
     if self.relay_party_transport(PlaybackAction::PrevTrack) {
       return;
@@ -294,7 +307,13 @@ impl App {
       }
       return;
     }
+    // If this item's seek is unavailable, Previous is still a separate command.
+    let restart = self.song_progress_ms >= 3_000 && self.seek_target().is_some();
+    if !restart && !self.spotify_allows(rspotify::model::DisallowKey::SkippingPrev) {
+      return;
+    }
     info!("playing previous track or restarting current track");
+    self.cancel_pending_seeks();
     // A skip drops a waiting start, except one that waits for the rebuild of
     // a parked backend: the skip is refused there.
     #[cfg(feature = "streaming")]
@@ -315,14 +334,14 @@ impl App {
     // semantics (radio no-ops both Seek and PreviousTrack).
     if self.active_decoded_source() {
       if self.song_progress_ms >= 3_000 && !self.youtube_change_pending() {
-        self.dispatch(IoEvent::Seek(0));
+        self.seek_to(0);
       } else {
-        self.dispatch(IoEvent::PreviousTrack);
+        self.dispatch_decoded_skip(IoEvent::PreviousTrack);
       }
       self.song_progress_ms = 0;
       return;
     }
-    if self.song_progress_ms >= 3_000 {
+    if restart {
       // If more than 3 seconds into the song, restart from beginning
       #[cfg(feature = "streaming")]
       if self.is_native_streaming_active_for_playback() {
@@ -335,10 +354,10 @@ impl App {
         }
       }
 
-      // Fallback for external devices
-      self.dispatch_spotify_fallback(IoEvent::Seek(0));
+      // A restart is an immediate, item-bound seek, not a generic device command.
+      self.seek_to(0);
     } else {
-      // If less than 3 seconds in, go to previous track
+      // Before 3s or when a restart is forbidden, use actual Previous.
       #[cfg(feature = "streaming")]
       if self.is_native_streaming_active_for_playback() {
         // A manual Previous advances the shuffle session even under repeat-one.
@@ -371,6 +390,9 @@ impl App {
       }
       return;
     }
+    if !self.spotify_allows(rspotify::model::DisallowKey::SkippingPrev) {
+      return;
+    }
     info!("force skipping to previous track");
     // A skip drops a waiting start, except one that waits for the rebuild of
     // a parked backend: the skip is refused there.
@@ -390,12 +412,13 @@ impl App {
     // paused librespot. The source handles or no-ops ForcePreviousTrack.
     if self.active_decoded_source() {
       self.song_progress_ms = 0;
-      self.dispatch(IoEvent::ForcePreviousTrack);
+      self.dispatch_decoded_skip(IoEvent::ForcePreviousTrack);
       return;
     }
     #[cfg(feature = "streaming")]
     if self.is_native_streaming_active_for_playback() {
       // A manual Previous advances the shuffle session even under repeat-one.
+      self.cancel_pending_seeks();
       self.mark_native_shuffle_manual_skip(false);
       if let Some(ref player) = self.streaming_player {
         player.activate();
@@ -428,6 +451,9 @@ impl App {
       }
       return;
     }
+    if !self.spotify_allows(rspotify::model::DisallowKey::SkippingNext) {
+      return;
+    }
     info!("skipping to next track");
     // A skip drops a waiting start, except one that waits for the rebuild of
     // a parked backend: the skip is refused there, unless queued items take
@@ -441,7 +467,11 @@ impl App {
     // the suspended context when the queue drains).
     if self.queue_owns_playback() {
       self.song_progress_ms = 0;
-      self.dispatch(IoEvent::AdvanceNativeQueue);
+      if self.active_decoded_source() {
+        self.dispatch_decoded_skip(IoEvent::AdvanceNativeQueue);
+      } else {
+        self.dispatch(IoEvent::AdvanceNativeQueue);
+      }
       return;
     }
     // A decoded context is playing with items waiting in the queue: suspend it
@@ -459,7 +489,7 @@ impl App {
     // no-ops NextTrack (radio has no queue).
     if self.active_decoded_source() {
       self.song_progress_ms = 0;
-      self.dispatch(IoEvent::NextTrack);
+      self.dispatch_decoded_skip(IoEvent::NextTrack);
       return;
     }
     // A native-Spotify context, live or parked, with items waiting in the
@@ -480,6 +510,7 @@ impl App {
     #[cfg(feature = "streaming")]
     if self.is_native_streaming_active_for_playback() {
       // A manual Next advances the shuffle session even under repeat-one.
+      self.cancel_pending_seeks();
       self.mark_native_shuffle_manual_skip(true);
       if let Some(ref player) = self.streaming_player {
         player.activate();

@@ -124,6 +124,8 @@ mod playback_routing;
 pub(crate) use playback_routing::PlaybackOwner;
 #[cfg(test)]
 pub(crate) use playback_routing::NOTHING_PLAYING_STATUS;
+#[cfg(feature = "tui")]
+mod player_page;
 mod playlist_folders;
 mod playlist_pages;
 mod playlist_sync;
@@ -169,6 +171,8 @@ pub use native_recovery::*;
 #[cfg(feature = "streaming")]
 pub(crate) use native_shuffle::*;
 pub use playback_routing::*;
+#[cfg(feature = "tui")]
+pub(crate) use player_page::{Page as MainPage, Panel, PlayerRow, PlayerView};
 pub use playlist_folders::*;
 pub use playlists::*;
 pub use plugins::*;
@@ -350,18 +354,26 @@ pub struct App {
   /// that stops ticking shows a loud error instead of a frozen playbar.
   last_tick_at: Instant,
   pub seek_ms: Option<u128>,
+  /// A throttled seek belongs to one item on one player, even across a handoff.
+  pending_seek_origin: Option<SeekOrigin>,
+  /// Invalidate seeks already in the pump, including rate-limit replays.
+  seek_generation: u64,
   /// Last time a native seek was actually sent to the player (for throttling)
   #[cfg(feature = "streaming")]
   pub last_native_seek: Option<Instant>,
   /// Pending seek position to send to player (throttled to avoid overwhelming librespot)
   #[cfg(feature = "streaming")]
   pending_native_seek: Option<u32>,
+  #[cfg(all(test, feature = "streaming"))]
+  native_seek_recorder: Option<std::sync::mpsc::Sender<u32>>,
   /// Last time an API seek was sent (for throttling external device control)
   last_api_seek: Option<Instant>,
   /// Pending seek position for API (throttled to avoid overwhelming Spotify API)
   pending_api_seek: Option<u32>,
   /// Last time a decoded-source seek was dispatched (for throttling drags)
   last_source_seek: Option<Instant>,
+  /// Dispatched decoded target awaiting the sink's acknowledgment, not a timer.
+  last_source_target: Option<u32>,
   /// Pending decoded-source seek position (throttled; drags coalesce to the last target)
   pending_source_seek: Option<u32>,
   pub track_table: TrackTable,
@@ -422,9 +434,9 @@ pub struct App {
   announcement_batch_dismissed: usize,
   lyrics: Option<Vec<(u128, String)>>,
   lyrics_status: LyricsStatus,
-  /// Title/artist pair whose lyrics response is currently desired. Detached
+  /// Recording whose lyrics response is currently desired. Detached
   /// service responses must match this before mutating visible state.
-  pub desired_lyrics_identity: Option<(String, String)>,
+  pub desired_lyrics_identity: Option<LyricsIdentity>,
   /// Whether the current `lyrics` carry real LRC timestamps rather than
   /// synthesized evenly-spaced ones derived from plain lyrics.
   lyrics_synced: bool,
@@ -795,6 +807,18 @@ impl App {
   }
 
   fn try_dispatch(&mut self, action: IoEvent) -> bool {
+    if matches!(
+      action,
+      IoEvent::StartPlayback(Some(_), ..)
+        | IoEvent::StartPlayback(_, Some(_), _)
+        | IoEvent::TransferPlaybackToDevice(..)
+        | IoEvent::AdvanceNativeQueue
+        | IoEvent::NextTrack
+        | IoEvent::PreviousTrack
+        | IoEvent::ForcePreviousTrack
+    ) {
+      self.cancel_pending_seeks();
+    }
     // `is_loading` will be set to false again after the async action has finished in network.rs
     self.is_loading = true;
     #[cfg(feature = "internet-radio")]

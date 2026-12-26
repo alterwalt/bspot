@@ -52,7 +52,9 @@ fn toggle_now_playing_panel(app: &mut App) {
 pub(crate) fn handle_control(control: PlaybarControl, app: &mut App) {
   match control {
     PlaybarControl::Prev => app.apply(Action::PreviousTrack),
+    PlaybarControl::SeekBackward(_) => app.apply(Action::SeekBackward),
     PlaybarControl::PlayPause => app.apply(Action::TogglePlayback),
+    PlaybarControl::SeekForward(_) => app.apply(Action::SeekForward),
     PlaybarControl::Next => app.apply(Action::NextTrack),
     PlaybarControl::Shuffle => app.apply(Action::ToggleShuffle),
     PlaybarControl::Repeat => app.apply(Action::CycleRepeat),

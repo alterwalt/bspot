@@ -209,6 +209,12 @@ impl App {
 
   /// Whether `V` can pick the pitch view: the analysis screen or its pane shows and a Spotify track plays.
   pub(crate) fn pitch_view_available(&self) -> bool {
+    // Player replaces the pane layout and draws its own spectrum, never
+    // Spotify pitch. A detached pane stays in the saved layout for return.
+    #[cfg(feature = "tui")]
+    if self.player_visible() {
+      return false;
+    }
     self.spotify_track_playing
       && (self.get_current_route().active_block == ActiveBlock::Analysis
         || self.pane_open(Pane::Visualizer))

@@ -346,31 +346,32 @@ impl App {
   /// Open the add-to-playlist picker for the item playing now, through the
   /// ownership order. A queued Spotify track stages the slot's own track.
   pub fn begin_add_playing_track_to_playlist_flow(&mut self) {
-    match self.playing_item() {
-      PlayingItem::Spotify(PlayableItem::Track(track)) => {
-        let track_id = track.id.as_ref().map(|id| id.uri());
-        let name = track.name.clone();
-        self.begin_add_track_to_playlist_flow(track_id, name);
-      }
-      PlayingItem::Spotify(PlayableItem::Episode(_)) => {
-        self.set_status_message(
-          self.strings().status.app.playlist_tracks_only.to_string(),
-          4,
-        );
-      }
-      PlayingItem::Spotify(_) => {}
-      PlayingItem::QueuedSpotify(track) => {
-        let track_id = track.uri.clone();
-        let name = track.name.clone();
-        self.begin_add_track_to_playlist_flow(track_id, name);
-      }
-      PlayingItem::NotSpotify => {
-        self.set_status_message(self.strings().status.app.playlist_needs_spotify, 4);
-      }
-      PlayingItem::Nothing => {
-        self.set_status_message(self.strings().status.app.no_current_track.to_string(), 4);
-      }
+    // Freeze the same typed target as Like at picker-open time. TrackChanged
+    // may be newer than the context, even for two items with identical names.
+    let status = &self.strings().status.app;
+    let Some(uri) = self.current_save_uri() else {
+      let reason = match self.playing_item() {
+        PlayingItem::NotSpotify => status.playlist_needs_spotify,
+        PlayingItem::Nothing => status.no_current_track,
+        _ => status.track_cannot_add,
+      };
+      self.set_status_message(reason, 4);
+      return;
+    };
+    if !uri.starts_with("spotify:track:") {
+      self.set_status_message(status.playlist_tracks_only, 4);
+      return;
     }
+    let name = if let Some((_, track)) = self.active_native_item() {
+      &track.name
+    } else {
+      match self.playing_item() {
+        PlayingItem::Spotify(PlayableItem::Track(track)) => &track.name,
+        PlayingItem::QueuedSpotify(track) => &track.name,
+        _ => return,
+      }
+    };
+    self.begin_add_track_to_playlist_flow(Some(uri), name.clone());
   }
 
   /// Stage a remove-track-from-playlist confirmation for the track table's

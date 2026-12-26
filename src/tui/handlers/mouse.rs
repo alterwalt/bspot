@@ -1,17 +1,17 @@
 use super::{common_key_events, library, lyrics_view, playbar, playlist, settings};
 use crate::core::action::{Action, NavTarget};
-use crate::core::app::{ActiveBlock, App, RouteId, SettingValue, SettingsCategory};
+use crate::core::app::{ActiveBlock, App, ArtistBlock, RouteId, SettingValue, SettingsCategory};
 use crate::core::pane::Pane;
 use crate::tui::event::Key;
 use crate::tui::layout::{
   compute_main_layout, compute_pane_layout, fullscreen_view_layout, miniplayer_playbar_area,
   pane_close_mark, MainLayoutAreas,
 };
-use crate::tui::ui::player::{playbar_control_at, playbar_progress_line};
+use crate::tui::ui::player::{end_scrub, painted_seek_at, playbar_control_at};
 use crate::tui::ui::settings::{
   filtered_setting_indices, selected_setting_position, settings_layout,
 };
-use crate::tui::ui::tables::table_scroll_offset;
+use crate::tui::ui::tables::{table_scroll_offset, table_visible_rows};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -20,6 +20,23 @@ const SETTINGS_UNSAVED_PROMPT_WIDTH: u16 = 58;
 const SETTINGS_UNSAVED_PROMPT_HEIGHT: u16 = 9;
 
 pub fn handler(mouse: MouseEvent, app: &mut App) {
+  if matches!(mouse.kind, MouseEventKind::Down(_) | MouseEventKind::Up(_)) {
+    end_scrub();
+  }
+  // These keyboard-only overlays sit over otherwise live hit targets. Block
+  // both the page strip and the underlying layout before either takes focus.
+  let active = app.get_current_route().active_block;
+  if (active == ActiveBlock::Friends && app.view.friend_add_dialog_visible)
+    || active == ActiveBlock::CreatePlaylistForm
+    || app.plugin_popup.is_some()
+    || app.soloist_offer_shows()
+    || app.soloist_pairing_device().is_some()
+  {
+    return;
+  }
+  if super::player_page::mouse(mouse, app) {
+    return;
+  }
   let current_route = app.get_current_route();
   let current_route_id = current_route.id.clone();
   let current_active_block = current_route.active_block;
@@ -169,10 +186,18 @@ fn handle_content_table_mouse(
     return;
   };
 
-  if !matches!(
-    mouse.kind,
-    MouseEventKind::ScrollDown | MouseEventKind::ScrollUp | MouseEventKind::Down(MouseButton::Left)
-  ) {
+  // Artist details are side-by-side lists, not a table with a header row.
+  if active_block == ActiveBlock::ArtistBlock {
+    if matches!(
+      mouse.kind,
+      MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+    ) {
+      if let Some(index) =
+        crate::tui::ui::artist::top_track_at(app, table_area, mouse.column, mouse.row)
+      {
+        activate_content_row(active_block, mouse, index, false, app);
+      }
+    }
     return;
   }
 
@@ -190,9 +215,10 @@ fn handle_content_table_mouse(
       focus_content_table(active_block, app);
       super::handle_block_events(Key::Up, app);
     }
-    MouseEventKind::Down(MouseButton::Left) => {
-      focus_content_table(active_block, app);
-      select_clicked_content_table_item(active_block, mouse.row, table_area, item_count, app);
+    MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+      if mouse.column > table_area.x && mouse.column < table_area.right().saturating_sub(1) =>
+    {
+      select_clicked_content_table_item(active_block, mouse, table_area, item_count, app);
     }
     _ => {}
   }
@@ -203,6 +229,15 @@ fn handle_input_mouse(mouse: MouseEvent, input_area: Rect, app: &mut App) {
     return;
   }
 
+  if app.view.player.started
+    && app.active_source == crate::core::source::Source::Spotify
+    && app.view.input_context == crate::core::app::InputContext::GlobalSearch
+  {
+    super::player_page::visit(app, crate::core::app::MainPage::Search);
+    if app.view.player.page != crate::core::app::MainPage::Search {
+      return;
+    }
+  }
   if super::open_global_search(app) {
     set_input_cursor_from_column(input_area, mouse.column, app);
   }
@@ -216,6 +251,10 @@ fn handle_help_mouse(mouse: MouseEvent, app: &mut App) {
 
 fn handle_settings_mouse(mouse: MouseEvent, app: &mut App) {
   if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+    if app.view.player.started {
+      super::player_page::visit(app, crate::core::app::MainPage::Settings);
+      return;
+    }
     app.apply(Action::Navigate(NavTarget::Settings));
   }
 }
@@ -306,7 +345,7 @@ fn handle_pane_mouse(mouse: MouseEvent, app: &mut App) -> bool {
   true
 }
 
-fn handle_playbar_mouse(
+pub(super) fn handle_playbar_mouse(
   mouse: MouseEvent,
   playbar_area: Rect,
   focus_block: Option<ActiveBlock>,
@@ -320,25 +359,15 @@ fn handle_playbar_mouse(
         playbar::handle_control(control, app);
         return;
       }
-
-      // Otherwise, a click on the progress line seeks to that position (#157).
-      if let Some(line) = playbar_progress_line(app, playbar_area) {
-        if line.contains(mouse.column, mouse.row) {
-          focus_playbar(focus_block, app);
-          app.apply(Action::SeekTo(line.position_at(mouse.column)));
-        }
-      }
     }
-    // Dragging along the progress row scrubs; the column is clamped into the line.
-    MouseEventKind::Drag(MouseButton::Left) => {
-      if let Some(line) = playbar_progress_line(app, playbar_area) {
-        if line.on_row(mouse.row) {
-          focus_playbar(focus_block, app);
-          app.apply(Action::SeekTo(line.position_at(mouse.column)));
-        }
-      }
-    }
-    _ => {}
+    MouseEventKind::Drag(MouseButton::Left) => {}
+    _ => return,
+  }
+  // Neither a click nor a drag over a timestamp or its gap is a seek.
+  let drag = matches!(mouse.kind, MouseEventKind::Drag(_));
+  if let Some(position) = painted_seek_at(app, playbar_area, mouse.column, mouse.row, drag) {
+    focus_playbar(focus_block, app);
+    app.apply(Action::SeekTo(position));
   }
 }
 
@@ -630,7 +659,7 @@ fn select_clicked_playlist(mouse_row: u16, list_area: Rect, app: &mut App) {
 
 fn select_clicked_content_table_item(
   active_block: ActiveBlock,
-  mouse_row: u16,
+  mouse: MouseEvent,
   table_area: Rect,
   item_count: usize,
   app: &mut App,
@@ -647,8 +676,9 @@ fn select_clicked_content_table_item(
   };
 
   let Some(clicked_index) = table_item_index_from_click(
+    app,
     table_area,
-    mouse_row,
+    mouse.row,
     selected_index,
     anchored_offset,
     item_count,
@@ -656,9 +686,45 @@ fn select_clicked_content_table_item(
     return;
   };
 
-  let was_selected = content_table_selected_index(active_block, app) == clicked_index;
+  activate_content_row(
+    active_block,
+    mouse,
+    clicked_index,
+    selected_index == clicked_index,
+    app,
+  );
+}
+
+fn activate_content_row(
+  active_block: ActiveBlock,
+  mouse: MouseEvent,
+  clicked_index: usize,
+  was_selected: bool,
+  app: &mut App,
+) {
+  let songs = app.library_songs();
+  if let Some(rows) = songs {
+    // A missing URI can otherwise fall through to the first playable item.
+    let Some(track) = rows.get(clicked_index) else {
+      return;
+    };
+    if !track.is_playable || track.uri.as_deref().is_none_or(str::is_empty) {
+      return;
+    }
+    if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
+      app.apply(Action::QueueTrack(track.clone()));
+      return;
+    }
+  } else if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
+    return;
+  }
+
+  let activate = songs.is_some() || was_selected;
+  focus_content_table(active_block, app);
   set_content_table_selected_index(active_block, clicked_index, app);
-  if was_selected {
+  // Library song rows start immediately, through the same context and offset
+  // handling as Enter. Browsing containers still takes a second click.
+  if activate {
     super::handle_block_events(Key::Enter, app);
   }
 }
@@ -742,6 +808,13 @@ fn set_content_table_selected_index(active_block: ActiveBlock, index: usize, app
       }
     },
     ActiveBlock::RecentlyPlayed => app.view.recently_played_index = index,
+    ActiveBlock::ArtistBlock => {
+      if let Some(artist) = &mut app.artist {
+        artist.artist_hovered_block = ArtistBlock::TopTracks;
+        artist.artist_selected_block = ArtistBlock::TopTracks;
+        artist.selected_top_track_index = index;
+      }
+    }
     ActiveBlock::Artists => {
       app.forget_pending_artist_selection();
       app.view.artists_list_index = index;
@@ -790,34 +863,23 @@ fn list_item_index_from_click(
 }
 
 fn table_item_index_from_click(
+  app: &App,
   table_area: Rect,
   mouse_row: u16,
   selected_index: usize,
   anchored_offset: Option<usize>,
   item_count: usize,
 ) -> Option<usize> {
-  if item_count == 0 || table_area.height <= 5 {
-    return None;
-  }
-
-  let visible_rows = table_area.height.saturating_sub(5) as usize;
-  if visible_rows == 0 {
-    return None;
-  }
-
+  // Scroll padding affects the window origin, not how many rows are drawn.
+  // Only the two borders and the column header are outside the data area.
   let first_data_row = table_area.y.saturating_add(2);
-  let last_data_row_exclusive = first_data_row.saturating_add(visible_rows as u16);
-  if mouse_row < first_data_row || mouse_row >= last_data_row_exclusive {
+  if mouse_row < first_data_row || mouse_row >= table_area.bottom().saturating_sub(1) {
     return None;
   }
-
-  let offset = anchored_offset.unwrap_or_else(|| table_scroll_offset(selected_index, visible_rows));
-
-  let row_index = (mouse_row - first_data_row) as usize;
-  let row_index = row_index.min(visible_rows.saturating_sub(1));
-  let clicked_index = (offset + row_index).min(item_count.saturating_sub(1));
-
-  Some(clicked_index)
+  let offset = anchored_offset
+    .unwrap_or_else(|| table_scroll_offset(selected_index, table_visible_rows(app, table_area)));
+  let clicked_index = offset.checked_add(usize::from(mouse_row - first_data_row))?;
+  (clicked_index < item_count).then_some(clicked_index)
 }
 
 fn settings_tab_index_from_click(
@@ -906,7 +968,8 @@ fn settings_layout_areas(app: &App) -> Option<SettingsLayoutAreas> {
   }
 
   let root = Rect::new(0, 0, app.view.size.width, app.view.size.height);
-  let [tabs_area, list_area, _help_area] = settings_layout(root);
+  let [tabs_area, list_area, _help_area] =
+    settings_layout(crate::tui::layout::page_body(app, root));
 
   Some(SettingsLayoutAreas {
     tabs: tabs_area,
@@ -993,10 +1056,12 @@ mod tests {
     TrackTableContext,
   };
   use crate::core::geometry::Viewport;
-  use crate::core::test_helpers::{app_with_playbar, full_track};
-  use crate::tui::ui::player::PlaybarControl;
+  use crate::core::test_helpers::{app_with_playbar, full_track, take_transport, Transport};
+  use crate::core::user_config::UserConfig;
+  use crate::tui::ui::player::{draw_playbar, playbar_progress_line, PlaybarControl};
   use chrono::{Duration, Utc};
   use crossterm::event::{KeyModifiers, MouseEvent};
+  use ratatui::{backend::TestBackend, Terminal};
   use rspotify::model::context::{Actions, CurrentPlaybackContext};
   use rspotify::model::enums::{DeviceType, RepeatState};
   use rspotify::model::{
@@ -1163,11 +1228,17 @@ mod tests {
     });
   }
 
+  fn paint_playbar(app: &App, area: Rect) {
+    let mut terminal = Terminal::new(TestBackend::new(area.right(), area.bottom())).unwrap();
+    terminal.draw(|f| draw_playbar(f, app, area)).unwrap();
+  }
+
   fn find_playbar_control_click(
     app: &App,
     playbar_area: Rect,
     target: PlaybarControl,
   ) -> (u16, u16) {
+    paint_playbar(app, playbar_area);
     let max_x = playbar_area.x.saturating_add(playbar_area.width);
     let max_y = playbar_area.y.saturating_add(playbar_area.height);
 
@@ -1183,6 +1254,7 @@ mod tests {
   }
 
   fn find_non_control_playbar_click(app: &App, playbar_area: Rect) -> (u16, u16) {
+    paint_playbar(app, playbar_area);
     let max_x = playbar_area.x.saturating_add(playbar_area.width);
     let max_y = playbar_area.y.saturating_add(playbar_area.height);
 
@@ -1359,6 +1431,777 @@ mod tests {
   }
 
   #[test]
+  fn playbar_at_thirty_columns_drops_hints_before_transport_actions() {
+    for remapped in [false, true] {
+      let mut config = UserConfig::new();
+      if remapped {
+        config.keys.seek_backwards = Key::PageUp;
+        config.keys.seek_forwards = Key::PageDown;
+        config.keys.toggle_playback = Key::Ctrl('p');
+        config
+          .behavior
+          .playbar_control_labels
+          .insert("play_pause".into(), "再生".into());
+      }
+      let mut ctx = crate::core::test_helpers::playing_with_art("a", "");
+      ctx.item = Some(PlayableItem::Episode(
+        crate::infra::media_metadata::tests::episode(),
+      ));
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, config, Some(std::time::SystemTime::now())).with_playback(ctx);
+      let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+      terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+      let buffer = terminal.backend().buffer();
+      let buttons: String = (1..29).map(|x| buffer[(x, 3)].symbol()).collect();
+      for s in [
+        "|◀",
+        "-15s",
+        if remapped { "再" } else { "▶II" },
+        "+30s",
+        "▶|",
+      ] {
+        assert!(buttons.contains(s), "missing {s}: {buttons}");
+      }
+      let plus = (1..29).find(|&x| buffer[(x, 3)].symbol() == "+").unwrap();
+      let down = MouseEventKind::Down(MouseButton::Left);
+      handle_playbar_mouse(mouse_event(down, plus, 3), buffer.area, None, &mut app);
+      assert_eq!(take_transport(&rx), Transport::ConnectSeek(30_000));
+      crate::tui::ui::player::begin_playbar_frame();
+      terminal
+        .draw(|f| draw_playbar(f, &app, Rect::default()))
+        .unwrap();
+      handle_playbar_mouse(
+        mouse_event(down, plus, 3),
+        Rect::new(0, 0, 30, 6),
+        None,
+        &mut app,
+      );
+      assert_eq!(app.song_progress_ms, 30_000);
+      terminal.backend_mut().resize(3, 3);
+      terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+      let buffer = terminal.backend().buffer();
+      assert_eq!(buffer[(1, 1)].symbol(), "▶");
+      handle_playbar_mouse(mouse_event(down, 1, 1), buffer.area, None, &mut app);
+      assert_eq!(take_transport(&rx), Transport::Pause);
+    }
+  }
+
+  #[test]
+  fn narrow_playbar_keeps_play_pause_when_previous_is_too_wide() {
+    let mut app = App::default_connected();
+    with_playbar_context(&mut app);
+    let labels = &mut app.user_config.behavior.playbar_control_labels;
+    labels.insert("prev".into(), "前".repeat(20));
+    labels.insert("play_pause".into(), "再生".into());
+    let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+    terminal
+      .draw(|f| crate::tui::ui::player::draw_playbar(f, &app, f.area()))
+      .unwrap();
+    let buffer = terminal.backend().buffer();
+    let x = (0..40).find(|&x| buffer[(x, 3)].symbol() == "再");
+    assert!(x.is_some(), "play/pause missing: {buffer:?}");
+    let x = x.unwrap();
+    assert_eq!(buffer[(x + 2, 3)].symbol(), "生");
+    for col in x..x + 4 {
+      assert_eq!(
+        playbar_control_at(&app, buffer.area, col, 3),
+        Some(PlaybarControl::PlayPause)
+      );
+    }
+    handle_playbar_mouse(
+      mouse_event(MouseEventKind::Down(MouseButton::Left), x + 3, 3),
+      buffer.area,
+      None,
+      &mut app,
+    );
+    assert!(app.is_loading);
+  }
+
+  // Locate the controls and gauge in the actual frame, not via hit testing.
+  fn exercise_playbar_resize(art: bool) {
+    let mut context = crate::core::test_helpers::playing_with_art("a", "");
+    let mut episode = crate::infra::media_metadata::tests::episode();
+    episode.duration = Duration::hours(2);
+    episode.name = "A very long episode title that would hide the show".into();
+    context.item = Some(PlayableItem::Episode(episode));
+    context.currently_playing_type = CurrentlyPlayingType::Episode;
+    #[cfg(not(feature = "cover-art"))]
+    let config = UserConfig::new();
+    #[cfg(feature = "cover-art")]
+    let config = {
+      let mut config = UserConfig::new();
+      config.behavior.draw_cover_art = art;
+      config.behavior.draw_cover_art_forced = true;
+      config.behavior.playbar_cover_art_size_percent = 200;
+      config
+    };
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, config, Some(std::time::SystemTime::now()))
+      .with_playback(context)
+      .with_song_progress(3_600_000);
+    app.push_navigation_stack(RouteId::Home, ActiveBlock::Home);
+    #[cfg(feature = "cover-art")]
+    {
+      crate::tui::cover_art::init_test_renderer();
+      app
+        .cover_art
+        .store_decoded("episode".into(), image::DynamicImage::new_rgb8(128, 128));
+    }
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    let down = MouseEventKind::Down(MouseButton::Left);
+    let drag = MouseEventKind::Drag(MouseButton::Left);
+    for width in [140, 40, 80, 140] {
+      app.view.size = Viewport { width, height: 30 };
+      terminal.backend_mut().resize(width, 30);
+      let area = main_layout_areas(&app).unwrap().playbar;
+      assert_eq!(area.height, 6);
+      terminal.draw(|f| draw_playbar(f, &app, area)).unwrap();
+      let buffer = terminal.backend().buffer();
+      let row = |y| -> String { (0..width).map(|x| buffer[(x, y)].symbol()).collect() };
+      let y = area.y + 4;
+      let title = row(y - 3);
+      let show = row(y - 2);
+      let buttons = row(y - 1);
+      let progress = row(y);
+      assert!(title.contains("A very long episode"), "{title}");
+      assert!(show.contains("Show"), "{show}");
+      assert_eq!(
+        buffer[(area.x + 1, y - 3)].symbol() != "A",
+        art && width != 40
+      );
+      for text in ["-15s[<]", "[space]", "+30s[>]"] {
+        assert!(buttons.contains(text), "{width}: {buttons}");
+      }
+      if width != 140 {
+        assert!(
+          buttons.contains("|◀") && buttons.contains("▶|"),
+          "{buttons}"
+        );
+      }
+      assert_eq!(buttons.contains("[Shuffle]"), width == 140);
+      assert!(progress.contains("/2:00:00"), "{progress}");
+      assert_eq!(progress.contains("(-"), width != 40);
+      let cells: Vec<_> = (area.x + 1..area.right() - 1)
+        .filter(|&x| {
+          let symbol = buffer[(x, y)].symbol();
+          symbol == app.user_config.behavior.gauge_filled_icon
+            || symbol == app.user_config.behavior.gauge_unfilled_icon
+        })
+        .collect();
+      assert!(cells.len() >= 16, "{progress}");
+      let first = cells[0];
+      let last = *cells.last().unwrap();
+      assert_eq!(last, area.right() - 2);
+      let before = app.song_progress_ms;
+      for x in [first - 2, first - 1, last + 1] {
+        handler(mouse_event(down, x, y), &mut app);
+        handler(mouse_event(drag, x, y), &mut app);
+        assert_eq!(app.song_progress_ms, before, "{progress}");
+      }
+      let button_x = |s: &str| {
+        (area.x..area.right())
+          .find(|&x| buffer[(x, y - 1)].symbol() == s)
+          .unwrap()
+      };
+      handler(mouse_event(down, button_x(">") + 2, y - 1), &mut app);
+      assert_eq!(app.song_progress_ms, before);
+      handler(mouse_event(down, first, y), &mut app);
+      assert_eq!(app.song_progress_ms, 0);
+      handler(mouse_event(down, button_x(">"), y - 1), &mut app);
+      assert_eq!(app.song_progress_ms, 30_000);
+      crate::tui::handlers::handle_app(Key::Char('>'), &mut app);
+      assert_eq!(app.song_progress_ms, 60_000);
+      handler(mouse_event(down, button_x("<"), y - 1), &mut app);
+      assert_eq!(app.song_progress_ms, 45_000);
+      crate::tui::handlers::handle_app(Key::Char('<'), &mut app);
+      assert_eq!(app.song_progress_ms, 30_000);
+      handler(mouse_event(down, first, y), &mut app);
+      handler(mouse_event(drag, last, y), &mut app);
+      assert_eq!(app.song_progress_ms, 7_199_999);
+    }
+  }
+
+  #[test]
+  fn episode_playbar_pointer_follows_rendered_cells_across_resize() {
+    exercise_playbar_resize(false);
+  }
+
+  #[cfg(feature = "cover-art")]
+  #[test]
+  fn playbar_pointer_follows_artwork_across_resize() {
+    exercise_playbar_resize(true);
+  }
+
+  #[test]
+  fn playbar_steps_follow_the_music_setting_and_remapped_keys() {
+    let mut config = UserConfig::new();
+    config.behavior.seek_milliseconds = 7_500;
+    config.keys.seek_forwards = Key::Char('<');
+    config.keys.seek_backwards = Key::Char('>');
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut app =
+      App::new(tx, config, Some(std::time::SystemTime::now())).with_song_progress(10_000);
+    with_playbar_context(&mut app);
+    let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+    terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+    let buffer = terminal.backend().buffer();
+    let row: String = (0..80).map(|x| buffer[(x, 3)].symbol()).collect();
+    assert!(
+      row.contains("-7.5s[>]") && row.contains("+7.5s[<]"),
+      "{row}"
+    );
+    let x = (0..80).find(|&x| buffer[(x, 3)].symbol() == "<").unwrap();
+    handle_playbar_mouse(
+      mouse_event(MouseEventKind::Down(MouseButton::Left), x, 3),
+      buffer.area,
+      None,
+      &mut app,
+    );
+    assert_eq!(app.song_progress_ms, 17_500);
+    crate::tui::handlers::handle_app(Key::Char('<'), &mut app);
+    assert_eq!(app.song_progress_ms, 25_000);
+    crate::tui::handlers::handle_app(Key::Char('>'), &mut app);
+    assert_eq!(app.song_progress_ms, 17_500);
+  }
+
+  #[test]
+  fn playbar_replacement_song_displays_its_own_progress_and_step() {
+    let mut episode = crate::core::test_helpers::playing_with_art("a", "");
+    episode.item = Some(PlayableItem::Episode(
+      crate::infra::media_metadata::tests::episode(),
+    ));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(std::time::SystemTime::now()))
+      .with_playback(episode)
+      .with_song_progress(60_000);
+    app.seek_forwards();
+    app.seek_forwards();
+    assert_eq!(take_transport(&rx), Transport::ConnectSeek(90_000));
+    let mut song = crate::core::test_helpers::playing_with_art("b", "");
+    song.progress = Some(Duration::seconds(10));
+    song.is_playing = false;
+    app.accept_playback_poll(song);
+    let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+    for expected in ["0:10/", "0:15/"] {
+      terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+      let buffer = terminal.backend().buffer();
+      let row: String = (0..80).map(|x| buffer[(x, 4)].symbol()).collect();
+      assert!(row.contains(expected), "{row}");
+      if expected == "0:10/" {
+        let plus = (1..79).find(|&x| buffer[(x, 3)].symbol() == "+").unwrap();
+        handle_playbar_mouse(
+          mouse_event(MouseEventKind::Down(MouseButton::Left), plus, 3),
+          buffer.area,
+          None,
+          &mut app,
+        );
+        assert_eq!(take_transport(&rx), Transport::ConnectSeek(15_000));
+      }
+    }
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[cfg(feature = "streaming")]
+  mod like {
+    use super::*;
+    use crate::core::test_helpers::like_playback::*;
+
+    fn paint(app: &App) -> ratatui::buffer::Buffer {
+      let mut terminal = Terminal::new(TestBackend::new(140, 6)).unwrap();
+      terminal.draw(|f| draw_playbar(f, app, f.area())).unwrap();
+      terminal.backend().buffer().clone()
+    }
+
+    fn like_cell(buffer: &ratatui::buffer::Buffer) -> Option<u16> {
+      (1..139).find(|&x| buffer[(x, 3)].symbol() == "@")
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Gesture {
+      Key,
+      Click,
+      Action,
+    }
+
+    const GESTURES: [Gesture; 3] = [Gesture::Key, Gesture::Click, Gesture::Action];
+
+    fn invoke(app: &mut App, gesture: Gesture, x: u16) {
+      match gesture {
+        Gesture::Key => crate::tui::handlers::handle_app(app.user_config.keys.like_track, app),
+        Gesture::Click => handle_playbar_mouse(
+          mouse_event(MouseEventKind::Down(MouseButton::Left), x, 3),
+          Rect::new(0, 0, 140, 6),
+          None,
+          app,
+        ),
+        Gesture::Action => {
+          app.apply(Action::ToggleSaveCurrentItem);
+        }
+      }
+    }
+
+    #[tokio::test]
+    async fn playbar_like_same_title_poll_targets_only_the_displayed_episode() {
+      let mut wrong = Vec::new();
+      for saved in [false, true] {
+        for gesture in GESTURES {
+          let (mut app, rx) = stale_song(saved).await;
+          let buffer = paint(&app);
+          let row = |y| -> String { (0..140).map(|x| buffer[(x, y)].symbol()).collect() };
+          assert!(row(1).contains("Native episode") && row(4).contains("/2:00:00"));
+          let x = like_cell(&buffer).expect("episode Like painted");
+          let before = app.liked_song_ids_set().clone();
+          assert_eq!(before.contains(SONG), saved);
+          invoke(&mut app, gesture, x);
+          let events = toggles(&rx);
+          if events != [EPISODE_URI] {
+            wrong.push((saved, gesture, events));
+          }
+          assert_eq!(app.liked_song_ids_set(), &before);
+          assert!(app.view.liked_song_animation_frame.is_none());
+        }
+      }
+      assert!(
+        wrong.is_empty(),
+        "(old song saved, input, targets): {wrong:?}"
+      );
+    }
+
+    fn assert_hidden(app: &App) {
+      let buffer = paint(app);
+      assert!(like_cell(&buffer).is_none());
+      assert!(
+        (0..140).all(|x| playbar_control_at(app, buffer.area, x, 3) != Some(PlaybarControl::Like))
+      );
+      let row: String = (0..140).map(|x| buffer[(x, 1)].symbol()).collect();
+      assert!(!row.contains(&app.user_config.behavior.liked_icon));
+    }
+
+    fn assert_rejected(app: &mut App, rx: &Events, x: u16) {
+      let before = app.liked_song_ids_set().clone();
+      let epoch = app.liked_state_epoch;
+      let loading = app.is_loading;
+      for gesture in GESTURES {
+        invoke(app, gesture, x);
+        assert!(rx.try_recv().is_err(), "{gesture:?} sent a command");
+        assert_eq!(app.liked_song_ids_set(), &before);
+        assert_eq!(app.liked_state_epoch, epoch);
+        assert_eq!(app.is_loading, loading);
+        assert!(app.view.liked_song_animation_frame.is_none());
+      }
+      assert_hidden(app);
+    }
+
+    #[tokio::test]
+    async fn playbar_like_unresolved_native_identity_never_uses_the_cached_song() {
+      let (mut app, rx) = stale_song(true).await;
+      let episode = app.native_track_info.clone();
+      for id in [
+        None,
+        Some(""),
+        Some("invalid"),
+        Some("ZZZZZZZZZZZZZZZZZZZZZZ"),
+        Some("spotify:track:0123456789012345678901"),
+      ] {
+        let x = like_cell(&paint(&app)).unwrap();
+        native_report(&mut app, id, episode.clone(), true);
+        assert_rejected(&mut app, &rx, x);
+        native_report(&mut app, Some(EPISODE_URI), episode.clone(), true);
+      }
+      let x = like_cell(&paint(&app)).unwrap();
+      assert!(rx.try_recv().is_err(), "no replay when identity returns");
+      invoke(&mut app, Gesture::Click, x);
+      assert_eq!(toggles(&rx), [EPISODE_URI]);
+      // Playing advanced the id but there is no matching metadata yet.
+      native_report(&mut app, Some(EPISODE_URI), None, true);
+      assert_rejected(&mut app, &rx, x);
+    }
+
+    #[tokio::test]
+    async fn playbar_like_stale_click_does_not_follow_a_new_native_item() {
+      let (mut app, rx) = stale_song(false).await;
+      // A device-id match still establishes native ownership before the active
+      // flag catches up. With no duration the seek line cannot identify the item.
+      let mut info = app.native_track_info.clone().unwrap();
+      info.duration_ms = 0;
+      native_report(&mut app, Some(EPISODE_URI), Some(info.clone()), false);
+      let x = like_cell(&paint(&app)).unwrap();
+      info.kind = crate::core::app::NativeTrackKind::Track;
+      info.name = "Next song".into();
+      native_report(&mut app, Some("0000000000000000000003"), Some(info), false);
+      invoke(&mut app, Gesture::Click, x);
+      assert!(rx.try_recv().is_err());
+      let fresh = like_cell(&paint(&app)).unwrap();
+      invoke(&mut app, Gesture::Click, fresh);
+      assert_eq!(toggles(&rx), ["spotify:track:0000000000000000000003"]);
+    }
+
+    #[tokio::test]
+    async fn playbar_like_matching_polls_accept_track_and_episode_with_remapped_key() {
+      for gesture in GESTURES {
+        let (mut app, rx) = confirmed_song(Key::Char('λ')).await;
+        let x = like_cell(&paint(&app)).unwrap();
+        invoke(&mut app, gesture, x);
+        assert_eq!(toggles(&rx), ["spotify:track:0000000000000000000002"]);
+
+        let (mut app, rx) = confirmed_episode(Key::Char('λ')).await;
+        let x = like_cell(&paint(&app)).unwrap();
+        invoke(&mut app, gesture, x);
+        assert_eq!(toggles(&rx), [EPISODE_URI]);
+      }
+    }
+
+    #[test]
+    fn playbar_like_compact_row_keeps_transport_without_a_hidden_like_target() {
+      let (mut app, rx) = fixture();
+      app.accept_playback_poll(crate::core::test_helpers::playing_with_art(SONG, ""));
+      let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+      terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+      let buffer = terminal.backend().buffer();
+      let row: String = (0..40).map(|x| buffer[(x, 3)].symbol()).collect();
+      assert!(row.contains("[space]") && !row.contains('@'));
+      assert!(
+        (0..40).all(|x| playbar_control_at(&app, buffer.area, x, 3) != Some(PlaybarControl::Like))
+      );
+      crate::tui::handlers::handle_app(Key::Char('F'), &mut app);
+      assert_eq!(toggles(&rx), ["spotify:track:0000000000000000000002"]);
+    }
+
+    #[test]
+    fn playbar_like_decoded_owner_cannot_toggle_suspended_spotify() {
+      let (mut app, rx) = fixture();
+      app.accept_playback_poll(crate::core::test_helpers::playing_with_art(SONG, ""));
+      let x = like_cell(&paint(&app)).unwrap();
+      app.claim_decoded_sink(crate::core::source::Source::Subsonic);
+      assert_rejected(&mut app, &rx, x);
+    }
+  }
+
+  #[cfg(feature = "spotify-session")]
+  #[test]
+  fn playbar_connect_permissions_match_keys_and_previously_painted_buttons() {
+    use rspotify::model::{DisallowKey::*, RepeatState::*};
+    let mut leaks = Vec::new();
+    for (deny, mode, expected) in [
+      (Pausing, Off, Transport::Pause),
+      (Resuming, Off, Transport::Resume),
+      (TogglingShuffle, Off, Transport::Shuffle(true)),
+      (TogglingRepeatContext, Off, Transport::Repeat(Context)),
+      (TogglingRepeatTrack, Context, Transport::Repeat(Track)),
+      (TogglingRepeatTrack, Track, Transport::Repeat(Off)),
+      (TogglingRepeatContext, Track, Transport::Repeat(Off)),
+    ] {
+      let mut config = UserConfig::new();
+      let (label, key) = match deny {
+        Pausing | Resuming => ("play_pause", config.keys.toggle_playback),
+        TogglingShuffle => ("shuffle", config.keys.shuffle),
+        _ => ("repeat", config.keys.repeat),
+      };
+      config
+        .behavior
+        .playbar_control_labels
+        .insert(label.into(), "@".into());
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, config, Some(std::time::SystemTime::now()));
+      let fixture = |denied| {
+        App::connect_episode_with(|cluster| {
+          let state = cluster.player_state.mut_or_insert_default();
+          state.is_paused = deny != Pausing;
+          let options = state.options.mut_or_insert_default();
+          options.repeating_context = mode != Off;
+          options.repeating_track = mode == Track;
+          if denied {
+            let reasons = state.restrictions.mut_or_insert_default();
+            let list = match deny {
+              Pausing => &mut reasons.disallow_pausing_reasons,
+              Resuming => &mut reasons.disallow_resuming_reasons,
+              TogglingShuffle => &mut reasons.disallow_toggling_shuffle_reasons,
+              TogglingRepeatContext => &mut reasons.disallow_toggling_repeat_context_reasons,
+              TogglingRepeatTrack => &mut reasons.disallow_toggling_repeat_track_reasons,
+              _ => unreachable!(),
+            };
+            list.push("disallowed_by_context".into());
+          }
+        })
+      };
+      app.accept_playback_poll(fixture(false));
+      let mut terminal = Terminal::new(TestBackend::new(140, 6)).unwrap();
+      terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+      let cell = |terminal: &Terminal<TestBackend>| {
+        (1..139).find(|&x| terminal.backend().buffer()[(x, 3)].symbol() == "@")
+      };
+      let x = cell(&terminal).expect("allowed button painted");
+      let click = |app: &mut App| {
+        handle_playbar_mouse(
+          mouse_event(MouseEventKind::Down(MouseButton::Left), x, 3),
+          Rect::new(0, 0, 140, 6),
+          None,
+          app,
+        )
+      };
+      click(&mut app);
+      assert_eq!(take_transport(&rx), expected);
+      crate::tui::handlers::handle_app(key, &mut app);
+      assert_eq!(take_transport(&rx), expected);
+      assert!(rx.try_recv().is_err());
+      app.accept_playback_poll(fixture(true));
+      click(&mut app);
+      if rx.try_recv().is_ok() {
+        leaks.push(format!("{deny:?} {mode:?} mouse"));
+      }
+      crate::tui::handlers::handle_app(key, &mut app);
+      if rx.try_recv().is_ok() {
+        leaks.push(format!("{deny:?} {mode:?} key"));
+      }
+      let ctx = app.spotify_controls_context().unwrap();
+      assert_eq!(ctx.actions.disallows, [deny]);
+      assert_eq!(
+        (ctx.is_playing, ctx.shuffle_state, ctx.repeat_state),
+        (deny == Pausing, false, mode)
+      );
+      terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+      if cell(&terminal).is_some() {
+        leaks.push(format!("{deny:?} {mode:?} redraw"));
+      }
+    }
+    assert!(leaks.is_empty(), "{leaks:?}");
+  }
+
+  #[cfg(feature = "spotify-session")]
+  #[test]
+  fn playbar_connect_denial_blocks_the_painted_step_and_scrub_before_redraw() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(std::time::SystemTime::now()));
+    app.accept_playback_poll(App::connect_episode_fixture(Some(false)));
+    let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+    terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+    let buffer = terminal.backend().buffer();
+    let plus = (1..79).find(|&x| buffer[(x, 3)].symbol() == "+").unwrap();
+    let gauge = gauge_cells(buffer, &app, 4);
+    let down = MouseEventKind::Down(MouseButton::Left);
+    handle_playbar_mouse(mouse_event(down, gauge[0], 4), buffer.area, None, &mut app);
+    assert_eq!(take_transport(&rx), Transport::ConnectSeek(0));
+    app.accept_playback_poll(App::connect_episode_fixture(Some(true)));
+    let last = *gauge.last().unwrap();
+    for event in [
+      mouse_event(MouseEventKind::Drag(MouseButton::Left), last, 4),
+      mouse_event(down, last, 4),
+      mouse_event(down, plus, 3),
+    ] {
+      handle_playbar_mouse(event, buffer.area, None, &mut app);
+    }
+    assert_eq!(app.song_progress_ms, 0);
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn playbar_unavailable_seeks_have_no_buttons_or_pointer_target() {
+    for missing_duration in [true, false] {
+      let mut ctx = crate::core::test_helpers::playing_with_art("a", "");
+      if missing_duration {
+        let mut track = full_track("a", "No duration");
+        track.duration = Duration::zero();
+        ctx.item = Some(PlayableItem::Track(track));
+      } else {
+        #[cfg(feature = "spotify-session")]
+        {
+          ctx = App::connect_episode_fixture(Some(true));
+        }
+        #[cfg(not(feature = "spotify-session"))]
+        {
+          use rspotify::model::DisallowKey;
+          ctx.actions.disallows = vec![DisallowKey::Seeking, DisallowKey::SkippingNext];
+        }
+      }
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, UserConfig::new(), Some(std::time::SystemTime::now()))
+        .with_playback(ctx)
+        .with_song_progress(12_000);
+      let mut terminal = Terminal::new(TestBackend::new(140, 6)).unwrap();
+      terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+      let buffer = terminal.backend().buffer();
+      let buttons: String = (0..140).map(|x| buffer[(x, 3)].symbol()).collect();
+      assert!(!buttons.contains("[<]") && !buttons.contains("[>]"));
+      assert_eq!(buttons.contains("[Next]"), missing_duration);
+      assert!(playbar_progress_line(&app, buffer.area).is_none());
+      let gauge = gauge_cells(buffer, &app, 4);
+      assert_eq!(gauge.is_empty(), missing_duration);
+      for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Drag(MouseButton::Left),
+      ] {
+        for &x in &gauge {
+          handle_playbar_mouse(mouse_event(kind, x, 4), buffer.area, None, &mut app);
+        }
+      }
+      for key in ['<', '>'] {
+        crate::tui::handlers::handle_app(Key::Char(key), &mut app);
+        assert_eq!(app.song_progress_ms, 12_000);
+      }
+      assert!(!app.is_loading);
+      assert!(rx.try_recv().is_err());
+      crate::tui::handlers::handle_app(app.user_config.keys.previous_track, &mut app);
+      assert_eq!(take_transport(&rx), Transport::Previous);
+    }
+  }
+
+  #[cfg(feature = "subsonic")]
+  #[test]
+  fn playbar_subsonic_without_duration_keeps_lyrics_seek_but_not_a_gauge() {
+    let (mut app, rx) = App::subsonic_without_duration();
+    let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+    terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+    let buffer = terminal.backend().buffer();
+    assert!(playbar_progress_line(&app, buffer.area).is_none());
+    assert!(
+      (1..79).all(|x| buffer[(x, 4)].symbol() != app.user_config.behavior.gauge_unfilled_icon)
+    );
+    app.seed_lyrics_identity();
+    app.set_lyrics(
+      crate::core::app::LyricsStatus::Found,
+      Some(vec![(9_500, "line".into())]),
+      true,
+    );
+    lyrics_view::handler(app.user_config.keys.submit, &mut app);
+    assert_eq!(take_transport(&rx), Transport::Seek(9_500));
+  }
+
+  fn gauge_cells(buffer: &ratatui::buffer::Buffer, app: &App, y: u16) -> Vec<u16> {
+    let style = &app.user_config.behavior;
+    (1..buffer.area.width - 1)
+      .filter(|&x| {
+        let cell = buffer[(x, y)].symbol();
+        cell == style.gauge_filled_icon || cell == style.gauge_unfilled_icon
+      })
+      .collect()
+  }
+
+  #[cfg(feature = "cover-art")]
+  #[test]
+  fn playbar_cover_decode_cannot_move_a_button_until_the_next_frame() {
+    crate::tui::cover_art::init_test_renderer();
+    let mut ctx = crate::core::test_helpers::playing_with_art("a", "");
+    ctx.item = Some(PlayableItem::Episode(
+      crate::infra::media_metadata::tests::episode(),
+    ));
+    ctx.currently_playing_type = CurrentlyPlayingType::Episode;
+    let mut config = UserConfig::new();
+    config.behavior.draw_cover_art = true;
+    config.behavior.draw_cover_art_forced = true;
+    config.behavior.playbar_cover_art_size_percent = 200;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, config, Some(std::time::SystemTime::now()))
+      .with_playback(ctx)
+      .with_song_progress(60_000);
+    let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+    terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+    let buffer = terminal.backend().buffer();
+    let area = buffer.area;
+    let x = (1..79).find(|&x| buffer[(x, 3)].symbol() == "▶").unwrap();
+    let first = gauge_cells(buffer, &app, 4)[0];
+    let click = mouse_event(MouseEventKind::Down(MouseButton::Left), x, 3);
+    app
+      .cover_art
+      .store_decoded("episode".into(), image::DynamicImage::new_rgb8(128, 128));
+    handle_playbar_mouse(click, area, None, &mut app);
+    assert_eq!(take_transport(&rx), Transport::Pause);
+    handle_playbar_mouse(
+      mouse_event(MouseEventKind::Down(MouseButton::Left), first, 4),
+      area,
+      None,
+      &mut app,
+    );
+    assert_eq!(take_transport(&rx), Transport::ConnectSeek(0));
+    terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+    let buffer = terminal.backend().buffer();
+    let minus = (1..79).find(|&i| buffer[(i, 3)].symbol() == "-").unwrap();
+    assert!((minus..minus + 7).contains(&x), "{buffer:?}");
+    let cells = gauge_cells(buffer, &app, 4);
+    let last = *cells.last().unwrap();
+    handle_playbar_mouse(
+      mouse_event(MouseEventKind::Down(MouseButton::Left), last, 4),
+      area,
+      None,
+      &mut app,
+    );
+    let end = app.song_progress_ms;
+    assert_eq!(end, u128::from(app.seek_target().unwrap().duration_ms - 1));
+    handle_playbar_mouse(click, area, None, &mut app);
+    assert_eq!(app.song_progress_ms, end - 15_000);
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn playbar_drag_cannot_cross_a_resize_or_replacement_song() {
+    for resize in [false, true] {
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, UserConfig::new(), Some(std::time::SystemTime::now()))
+        .with_playback(crate::core::test_helpers::playing_with_art("a", ""));
+      let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+      terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+      let buffer = terminal.backend().buffer();
+      let first = gauge_cells(buffer, &app, 4)[0];
+      handle_playbar_mouse(
+        mouse_event(MouseEventKind::Down(MouseButton::Left), first, 4),
+        buffer.area,
+        None,
+        &mut app,
+      );
+      assert_eq!(take_transport(&rx), Transport::ConnectSeek(0));
+      if resize {
+        terminal.backend_mut().resize(40, 6);
+      } else {
+        app.accept_playback_poll(crate::core::test_helpers::playing_with_art("b", ""));
+      }
+      terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+      let buffer = terminal.backend().buffer();
+      let last = *gauge_cells(buffer, &app, 4).last().unwrap();
+      handle_playbar_mouse(
+        mouse_event(MouseEventKind::Drag(MouseButton::Left), last, 4),
+        buffer.area,
+        None,
+        &mut app,
+      );
+      assert_eq!(app.song_progress_ms, 0);
+      assert!(rx.try_recv().is_err());
+    }
+  }
+
+  #[test]
+  fn song_playbar_retains_the_gauge_until_the_single_row_layout() {
+    let mut app = App::default_connected();
+    with_playbar_context(&mut app);
+    for width in [140, 80, 40, 12] {
+      let mut terminal = Terminal::new(TestBackend::new(width, 6)).unwrap();
+      for height in [6, 3, 0] {
+        let area = Rect::new(0, 0, width, height);
+        terminal.draw(|f| draw_playbar(f, &app, area)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = |y| -> String { (0..width).map(|x| buffer[(x, y)].symbol()).collect() };
+        if height < 6 {
+          assert!(playbar_progress_line(&app, area).is_none());
+          assert_eq!(row(1).trim().is_empty(), height == 0);
+          continue;
+        }
+        if width >= 40 {
+          assert!(row(1).contains("Test Track") && row(2).contains("Test Artist"));
+          assert!(row(0).contains("Desk Speaker"));
+          assert_eq!(row(0).contains("Shuffle:"), width != 40);
+          assert!(row(3).contains("-5s[<]") && row(3).contains("+5s[>]"));
+        } else {
+          assert!(!row(4).contains(':'));
+        }
+        let line = playbar_progress_line(&app, area).unwrap();
+        assert_eq!(
+          buffer[(line.start, 4)].symbol(),
+          app.user_config.behavior.gauge_unfilled_icon
+        );
+        assert_eq!(line.start + line.width, width - 1);
+      }
+    }
+  }
+
+  #[test]
   fn click_main_layout_playbar_progress_seeks() {
     let mut app = App::default_connected();
     app.view.size = Viewport {
@@ -1372,6 +2215,7 @@ mod tests {
     let areas = main_layout_areas(&app).expect("layout areas");
     let line = playbar_progress_line(&app, areas.playbar).expect("progress line");
 
+    paint_playbar(&app, areas.playbar);
     // A click a quarter of the way along the gauge seeks to ~25% of the track.
     let quarter_x = line.start + line.width / 4;
     handler(
@@ -1418,6 +2262,7 @@ mod tests {
     let areas = main_layout_areas(&app).expect("layout areas");
     let line = playbar_progress_line(&app, areas.playbar).expect("progress line");
 
+    paint_playbar(&app, areas.playbar);
     // Clicking the time label (left of the gauge line) must not seek.
     let label_x = line.start - 2;
     handler(
@@ -1441,6 +2286,16 @@ mod tests {
     let areas = main_layout_areas(&app).expect("layout areas");
     let line = playbar_progress_line(&app, areas.playbar).expect("progress line");
 
+    paint_playbar(&app, areas.playbar);
+    handler(
+      mouse_event(
+        MouseEventKind::Down(MouseButton::Left),
+        line.start,
+        line.row,
+      ),
+      &mut app,
+    );
+    paint_playbar(&app, areas.playbar);
     let mid_x = line.start + line.width / 2;
     handler(
       mouse_event(MouseEventKind::Drag(MouseButton::Left), mid_x, line.row),
@@ -1459,9 +2314,6 @@ mod tests {
   // where the actual gauge symbols begin in the rendered buffer.
   #[test]
   fn playbar_progress_line_start_matches_rendered_gauge() {
-    use crate::tui::ui::player::draw_playbar;
-    use ratatui::{backend::TestBackend, Terminal};
-
     let mut app = App::default_connected();
     app.view.size = Viewport {
       width: 160,
@@ -2470,8 +3322,9 @@ mod tests {
     let selected_index = 15;
     let item_count = 40;
 
-    let first = table_item_index_from_click(area, 2, selected_index, None, item_count);
-    let second = table_item_index_from_click(area, 3, selected_index, None, item_count);
+    let app = App::default();
+    let first = table_item_index_from_click(&app, area, 2, selected_index, None, item_count);
+    let second = table_item_index_from_click(&app, area, 3, selected_index, None, item_count);
 
     assert_eq!(first, Some(9));
     assert_eq!(second, Some(10));
@@ -2484,8 +3337,9 @@ mod tests {
 
     // Cursor sits mid-window (selection 12) while the view is anchored at
     // row 9; the first data row must map to the anchor, not the selection.
-    let first = table_item_index_from_click(area, 2, 12, Some(9), item_count);
-    let second = table_item_index_from_click(area, 3, 12, Some(9), item_count);
+    let app = App::default();
+    let first = table_item_index_from_click(&app, area, 2, 12, Some(9), item_count);
+    let second = table_item_index_from_click(&app, area, 3, 12, Some(9), item_count);
 
     assert_eq!(first, Some(9));
     assert_eq!(second, Some(10));

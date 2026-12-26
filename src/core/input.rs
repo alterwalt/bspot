@@ -15,6 +15,7 @@ pub enum Key {
   Enter,
   /// Tabulation key
   Tab,
+  BackTab,
   /// Backspace key
   Backspace,
   /// Escape key

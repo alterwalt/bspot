@@ -150,7 +150,7 @@ fn seek_to_with_a_track_context_dispatches_seek() {
   app.apply(Action::SeekTo(30_000));
 
   match rx.try_recv() {
-    Ok(IoEvent::Seek(ms)) => assert_eq!(ms, 30_000),
+    Ok(IoEvent::ConnectSeek(ms, _)) => assert_eq!(ms, 30_000),
     _other => panic!("expected Seek(30000) (IoEvent is not Debug)"),
   }
 }

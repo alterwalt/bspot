@@ -1,5 +1,17 @@
 use super::*;
 
+/// Keep the lookup inputs for sources without stable IDs (including live
+/// metadata changes), but never conflate different URIs with the same tags.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LyricsIdentity {
+  pub uri: Option<String>,
+  pub title: String,
+  pub artists: Vec<String>,
+  pub album: String,
+  pub duration_ms: u32,
+  pub episode: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum LyricsStatus {
   #[default]
@@ -99,6 +111,51 @@ pub fn active_lyric_index(lyrics: &[(u128, String)], progress_ms: u128) -> usize
 }
 
 impl App {
+  pub(crate) fn lyrics_identity(
+    &self,
+    snapshot: Option<&crate::infra::media_metadata::PlaybackSnapshot>,
+  ) -> Option<LyricsIdentity> {
+    // A direct queue load can precede its native metadata and leave the
+    // suspended context in the poll. Use the same slot that owns seeks.
+    if self.playback_owner() == PlaybackOwner::Queue && self.queue_now_is_spotify() {
+      let t = self.queue_now_track()?;
+      return Some(LyricsIdentity {
+        uri: t.uri.clone(),
+        title: t.name.clone(),
+        artists: t.artists.clone(),
+        album: t.album.clone(),
+        duration_ms: u32::try_from(t.duration_ms).unwrap_or(u32::MAX),
+        episode: false,
+      });
+    }
+    let s = snapshot?;
+    Some(LyricsIdentity {
+      uri: s.item_uri.clone(),
+      title: s.metadata.title.clone(),
+      artists: s.metadata.artists.clone(),
+      album: s.metadata.album.clone(),
+      duration_ms: s.metadata.duration_ms,
+      episode: s.item_kind == crate::infra::media_metadata::PlaybackItemKind::Episode,
+    })
+  }
+
+  pub(crate) fn current_lyrics_identity(&self) -> Option<LyricsIdentity> {
+    self.lyrics_identity(crate::infra::media_metadata::tracking_playback_snapshot(self).as_ref())
+  }
+
+  #[cfg(test)]
+  pub(crate) fn seed_lyrics_identity(&mut self) -> LyricsIdentity {
+    let identity = self.current_lyrics_identity().expect("playing item");
+    self.desired_lyrics_identity = Some(identity.clone());
+    identity
+  }
+
+  pub(crate) fn accepts_lyrics(&self, request: &LyricsIdentity) -> bool {
+    self.user_config.behavior.enable_lyrics
+      && self.desired_lyrics_identity.as_ref() == Some(request)
+      && crate::core::plugin_api::lyrics_state_is_current(self)
+  }
+
   pub fn lyrics(&self) -> Option<&[(u128, String)]> {
     self.lyrics.as_deref()
   }
@@ -142,7 +199,13 @@ impl App {
     if lyrics.is_empty() {
       return;
     }
-    if self.view.lyrics_view.manual_index.is_some()
+    // Player coordinates its own timer with the queue, modal and drag state.
+    #[cfg(feature = "tui")]
+    let player_timer = self.player_owns_lyrics_timer();
+    #[cfg(not(feature = "tui"))]
+    let player_timer = false;
+    if !player_timer
+      && self.view.lyrics_view.manual_index.is_some()
       && self
         .view
         .lyrics_view

@@ -52,6 +52,38 @@ fn with_arrow_alias(app: &App, key: Key, modifiers: &str, arrow: &str) -> String
   )
 }
 
+/// A configured command takes precedence over Player's convenience aliases.
+/// Dispatch and help must agree on which aliases remain available.
+pub(crate) fn player_command(k: &KeyBindings, key: Key) -> bool {
+  key != Key::Unknown
+    && [
+      k.toggle_playback,
+      k.previous_track,
+      k.force_previous_track,
+      k.next_track,
+      k.seek_backwards,
+      k.seek_forwards,
+      k.decrease_volume,
+      k.increase_volume,
+      k.shuffle,
+      k.repeat,
+      k.like_track,
+      k.listening_party,
+      k.manage_devices,
+      k.help,
+    ]
+    .contains(&key)
+}
+
+fn cursor_alias(app: &App, c: char) -> String {
+  let key = Key::Ctrl(c);
+  if player_command(&app.user_config.keys, key) {
+    String::new()
+  } else {
+    format!(" | {key}")
+  }
+}
+
 impl HelpEntry {
   fn needs(mut self, needs: Requirement) -> Self {
     self.needs = needs;
@@ -171,9 +203,10 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       help.move_left,
       Custom(|app| {
         format!(
-          "{} | <{}> | <Ctrl+b>",
+          "{} | <{}>{}",
           app.user_config.keys.move_left,
-          app.strings().help.arrow_key("Left")
+          app.strings().help.arrow_key("Left"),
+          cursor_alias(app, 'b')
         )
       }),
       help.context_general,
@@ -182,9 +215,10 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       help.move_down,
       Custom(|app| {
         format!(
-          "{} | <{}> | <Ctrl+n>",
+          "{} | <{}>{}",
           app.user_config.keys.move_down,
-          app.strings().help.arrow_key("Down")
+          app.strings().help.arrow_key("Down"),
+          cursor_alias(app, 'n')
         )
       }),
       help.context_general,
@@ -204,16 +238,66 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       help.move_right,
       Custom(|app| {
         format!(
-          "{} | <{}> | <Ctrl+f>",
+          "{} | <{}>{}",
           app.user_config.keys.move_right,
-          app.strings().help.arrow_key("Right")
+          app.strings().help.arrow_key("Right"),
+          cursor_alias(app, 'f')
         )
       }),
       help.context_general_playlist_search,
     ),
     row(help.list_top, Literal("H"), help.context_general),
     row(help.list_bottom, Literal("L"), help.context_general),
-    row(help.search, Binding(|k| k.search), help.context_general).needs(SEARCH),
+    row("Player", Binding(|k| k.page_player), "Pages"),
+    row("Library", Binding(|k| k.page_library), "Pages"),
+    row("Spotify Search", Binding(|k| k.page_search), "Pages").needs(SPOTIFY),
+    row("Settings", Binding(|k| k.page_settings), "Pages"),
+    row("Quit", Binding(|k| k.back), "Pages"),
+    row("First row (twice)", Binding(|k| k.list_first), "Lists"),
+    row("Last row", Binding(|k| k.list_last), "Lists"),
+    row(
+      "Panel focus",
+      Custom(|app| {
+        [(Key::Tab, "Tab"), (Key::BackTab, "Shift+Tab")]
+          .into_iter()
+          .filter_map(|(key, label)| (!player_command(&app.user_config.keys, key)).then_some(label))
+          .collect::<Vec<_>>()
+          .join(" / ")
+      }),
+      "Pages",
+    ),
+    row("Filter list", Binding(|k| k.search), "Player / Library"),
+    row("Follow playback", Binding(|k| k.submit), "Up Next"),
+    row("Up Next", Binding(|k| k.player_queue), "Player"),
+    row(
+      "Up Next fullscreen",
+      Binding(|k| k.player_queue_full),
+      "Player",
+    ),
+    row("Lyrics", Binding(|k| k.player_lyrics), "Player"),
+    row(
+      "Lyrics fullscreen",
+      Binding(|k| k.player_lyrics_full),
+      "Player",
+    ),
+    #[cfg(feature = "cover-art")]
+    row("Art", Binding(|k| k.player_art), "Player"),
+    #[cfg(feature = "cover-art")]
+    row("Art fullscreen", Binding(|k| k.player_art_full), "Player"),
+    #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+    row("Visualizer", Binding(|k| k.player_visualizer), "Player"),
+    #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+    row(
+      "Visualizer fullscreen",
+      Binding(|k| k.player_visualizer_full),
+      "Player",
+    ),
+    row(
+      help.search,
+      Binding(|k| k.page_search),
+      help.context_general,
+    )
+    .needs(SEARCH),
     row(help.filter_help, Binding(|k| k.search), help.context_help),
     row(
       help.filter_settings,
@@ -235,9 +319,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
     row(
       help.audio_analysis,
       Binding(|k| k.audio_analysis),
-      help.context_general,
+      "Library",
     ),
-    row(help.visualizer_style, Literal("V"), help.context_general),
+    row(
+      help.visualizer_style,
+      Literal("V"),
+      "Analysis screen / detached visualizer",
+    ),
     row(
       help.lyrics_view,
       Binding(|k| k.lyrics_view),
@@ -247,8 +335,10 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       help.lyrics_scroll,
       Custom(|app| {
         format!(
-          "{}/{} | <Up>/<Down> | <Ctrl+n>",
-          app.user_config.keys.move_up, app.user_config.keys.move_down
+          "{}/{} | <Up>/<Down>{}",
+          app.user_config.keys.move_up,
+          app.user_config.keys.move_down,
+          cursor_alias(app, 'n')
         )
       }),
       help.context_lyrics,
@@ -665,6 +755,11 @@ pub fn help_rows(app: &App) -> Vec<Vec<String>> {
   help_entries_for(app.strings())
     .into_iter()
     .filter_map(|entry| {
+      if entry.description == app.strings().help.add_playing_to_playlist
+        && player_command(keys, Key::Char('w'))
+      {
+        return None;
+      }
       let availability = app.availability(entry.needs);
       let description = if availability.is_available() {
         entry.description.to_string()
@@ -1077,6 +1172,51 @@ mod tests {
       crate::core::i18n::EN.help.context_general.to_string(),
     ];
     entries.push(reconnect.clone());
+    let help = &crate::core::i18n::EN.help;
+    for row in &mut entries {
+      if row[0] == help.search && row[2] == help.context_general {
+        row[1] = "3".into();
+      } else if row[0] == help.audio_analysis {
+        row[2] = "Library".into();
+      } else if row[0] == help.visualizer_style {
+        row[2] = "Analysis screen / detached visualizer".into();
+      }
+    }
+    let with_pages = |mut rows: Vec<Vec<String>>, app: &App| {
+      let after = rows.iter().position(|r| r[0] == help.list_bottom).unwrap() + 1;
+      let mut pages: Vec<Vec<String>> = [
+        ["Player", "1", "Pages"],
+        ["Library", "2", "Pages"],
+        ["Spotify Search", "3", "Pages"],
+        ["Settings", "4", "Pages"],
+        ["Quit", "q", "Pages"],
+        ["First row (twice)", "g", "Lists"],
+        ["Last row", "G", "Lists"],
+        ["Panel focus", "Tab / Shift+Tab", "Pages"],
+        ["Filter list", "/", "Player / Library"],
+        ["Follow playback", "<Enter>", "Up Next"],
+        ["Up Next", "u", "Player"],
+        ["Up Next fullscreen", "U", "Player"],
+        ["Lyrics", "y", "Player"],
+        ["Lyrics fullscreen", "Y", "Player"],
+        #[cfg(feature = "cover-art")]
+        ["Art", "a", "Player"],
+        #[cfg(feature = "cover-art")]
+        ["Art fullscreen", "A", "Player"],
+        #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+        ["Visualizer", "v", "Player"],
+        #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+        ["Visualizer fullscreen", "V", "Player"],
+      ]
+      .into_iter()
+      .map(|r| r.map(String::from).to_vec())
+      .collect();
+      if let Some(hint) = app.availability(SPOTIFY).localized_hint(app.strings()) {
+        pages[2][0] = help.unavailable_description("Spotify Search", &hint);
+      }
+      rows.splice(after..after, pages);
+      rows
+    };
     let enabled = |row: &Vec<String>| {
       row[0] != "Move selection to middle of list"
         && (cfg!(feature = "cover-art") || row[0] != "Go to cover art view")
@@ -1100,11 +1240,14 @@ mod tests {
       .collect();
     assert_eq!(
       actual,
-      entries
-        .iter()
-        .filter(|row| enabled(row))
-        .cloned()
-        .collect::<Vec<_>>()
+      with_pages(
+        entries
+          .iter()
+          .filter(|row| enabled(row))
+          .cloned()
+          .collect::<Vec<_>>(),
+        &app
+      )
     );
     for view in baseline["views"].as_array().unwrap() {
       let mut app = if view[1].as_bool().unwrap() {
@@ -1148,6 +1291,7 @@ mod tests {
       #[cfg(feature = "milkdrop")]
       expected.push(milkdrop_open_row.clone());
       expected.push(reconnect.clone());
+      let expected = with_pages(expected, &app);
       assert_eq!(
         help_rows(&app),
         expected,

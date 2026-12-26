@@ -113,6 +113,8 @@ fn handle_unsaved_changes_prompt(key: Key, app: &mut App) {
     // hint line promises. N stays the discard key.
     Key::Esc => {
       app.view.settings_unsaved_prompt_visible = false;
+      app.view.player.leave_settings = None;
+      app.view.player.quit_after_settings = false;
       app.view.settings_unsaved_prompt_save_selected = true;
     }
     Key::Enter => {
@@ -158,7 +160,7 @@ pub(super) fn confirm_edit(app: &mut App) {
   handle_edit_mode(Key::Enter, app);
 }
 
-fn request_exit_settings(app: &mut App) {
+pub(super) fn request_exit_settings(app: &mut App) {
   if app.has_unsaved_settings_changes() {
     app.view.settings_unsaved_prompt_visible = true;
     app.view.settings_unsaved_prompt_save_selected = true;
@@ -174,6 +176,25 @@ pub(super) fn close_settings(app: &mut App) {
   app.view.settings_unsaved_prompt_save_selected = true;
   app.view.settings_edit_mode = false;
   app.view.settings_edit_buffer.clear();
+  if app.view.player.started && app.view.player.page == crate::core::app::MainPage::Settings {
+    if app.has_unsaved_settings_changes() {
+      app.load_settings_for_category();
+    }
+    let next = app
+      .view
+      .player
+      .leave_settings
+      .take()
+      .unwrap_or(app.view.player.previous);
+    app.switch_page(next);
+    if std::mem::take(&mut app.view.player.quit_after_settings) {
+      app.push_navigation_stack(
+        crate::core::app::RouteId::ExitPrompt,
+        crate::core::app::ActiveBlock::ExitPrompt,
+      );
+    }
+    return;
+  }
   app.clear_settings_filter();
   app.pop_navigation_stack();
 }

@@ -70,7 +70,7 @@ struct AlbumUi {
   offset: usize,
 }
 
-fn table_visible_rows(app: &App, layout_chunk: Rect) -> usize {
+pub(crate) fn table_visible_rows(app: &App, layout_chunk: Rect) -> usize {
   // Clamp the configured padding to half the table height so an oversized
   // value can never zero out the visible-row count (which would pin the
   // scroll offset to 0 and make off-screen rows unreachable).
@@ -754,10 +754,14 @@ fn draw_table(
   });
 
   let (title, header) = table_layout;
+  let songs = app.library_songs();
+  let player = &app.view.player;
+  let current = player.current.as_ref().and_then(|row| row.uri.as_deref());
 
   let rows = items.iter().enumerate().map(|(i, item)| {
     let mut formatted_row = item.format.clone();
     let mut style = app.user_config.theme.base_style(); // default styling
+    let mut queued = false;
 
     // if table displays songs
     match header.id {
@@ -765,7 +769,13 @@ fn draw_table(
         // First check if the song should be highlighted because it is currently playing.
         // The marker goes on the title cell, falling back to the first cell when the
         // user's column config omits `title` so the playing row is never unmarked.
-        if track_playing_index == Some(i) {
+        let uri = songs.and_then(|rows| rows.get(offset + i)?.uri.as_deref());
+        let playing = if songs.is_some() {
+          uri.is_some() && uri == current
+        } else {
+          track_playing_index == Some(i)
+        };
+        if playing {
           let title_idx = header.get_index(ColumnId::Title).unwrap_or(0);
           if let Some(cell) = formatted_row.get_mut(title_idx) {
             cell.insert_str(0, &app.user_config.padded_playing_icon());
@@ -773,6 +783,8 @@ fn draw_table(
           style = Style::default()
             .fg(app.user_config.theme.active.into())
             .add_modifier(app.user_config.behavior.emphasis(Modifier::BOLD));
+        } else {
+          queued = uri.is_some_and(|uri| player.queued_uris.contains(uri));
         }
 
         // Show this the liked icon if the song is liked
@@ -797,6 +809,9 @@ fn draw_table(
     // Next check if the item is under selection.
     if Some(i) == selected_index.checked_sub(offset) {
       style = selected_style;
+    }
+    if queued {
+      style = style.fg(app.user_config.theme.hint.into());
     }
 
     // Return row styled data

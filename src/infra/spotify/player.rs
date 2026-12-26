@@ -36,8 +36,19 @@ pub struct Observer {
   cluster: Mutex<Cluster>,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+  static CONNECT: Arc<tests::RecordingConnect>;
+}
+
 impl Observer {
   pub async fn start(session: &Session) -> anyhow::Result<Arc<Self>> {
+    #[cfg(test)]
+    if let Ok(connect) = CONNECT.try_with(Arc::clone) {
+      connect.preparing.notify_one();
+      connect.release.notified().await;
+      return Ok(connect.observer.clone());
+    }
     lan::start();
     let mut connection_ids =
       session
@@ -187,6 +198,8 @@ fn remote_volume(percent: u32) -> u16 {
 }
 
 fn device_json(id: &str, info: &DeviceInfo, active: bool) -> Value {
+  // DeviceInfo has no Web API is_restricted bit. Transfer/playback reasons
+  // and absent proto3 capability flags are not blanket transport denials.
   json!({
     "id": id,
     "name": info.name,
@@ -284,27 +297,66 @@ pub async fn playback_state(session: &SpotifySession) -> anyhow::Result<Value> {
   let Some(device) = cluster.device.get(&cluster.active_device_id) else {
     return Ok(Value::Null);
   };
+  let item = playable(session, &cluster.player_state.track.uri).await?;
+  Ok(playback_json(&cluster, device, item))
+}
+
+fn playback_actions(cluster: &Cluster) -> rspotify::model::context::Actions {
+  use rspotify::model::DisallowKey::*;
   let state = &cluster.player_state;
-  let track_uri = state.track.uri.as_str();
-  let item = playable(session, track_uri).await?;
-  let kind = if track_uri.starts_with("spotify:episode:") {
+  let mut disallows = Vec::new();
+  for reasons in [
+    &state.restrictions,
+    &state.context_restrictions,
+    &state.track.restrictions,
+  ]
+  .into_iter()
+  .filter_map(|r| r.as_ref())
+  {
+    for (key, list) in [
+      (Seeking, &reasons.disallow_seeking_reasons),
+      (SkippingPrev, &reasons.disallow_skipping_prev_reasons),
+      (SkippingNext, &reasons.disallow_skipping_next_reasons),
+      (Pausing, &reasons.disallow_pausing_reasons),
+      (Resuming, &reasons.disallow_resuming_reasons),
+      (TogglingShuffle, &reasons.disallow_toggling_shuffle_reasons),
+      (
+        TogglingRepeatContext,
+        &reasons.disallow_toggling_repeat_context_reasons,
+      ),
+      (
+        TogglingRepeatTrack,
+        &reasons.disallow_toggling_repeat_track_reasons,
+      ),
+    ] {
+      if !list.is_empty() && !disallows.contains(&key) {
+        disallows.push(key);
+      }
+    }
+  }
+  rspotify::model::context::Actions { disallows }
+}
+
+fn playback_json(cluster: &Cluster, device: &DeviceInfo, item: Option<Value>) -> Value {
+  let state = &cluster.player_state;
+  let kind = if state.track.uri.starts_with("spotify:episode:") {
     "episode"
   } else {
     "track"
   };
-  let context = context_json(&cluster);
-  Ok(json!({
+  let context = context_json(cluster);
+  json!({
     "device": device_json(&cluster.active_device_id, device, true),
-    "repeat_state": repeat_state(&cluster),
+    "repeat_state": repeat_state(cluster),
     "shuffle_state": state.options.shuffling_context,
     "context": context,
     "timestamp": state.timestamp,
-    "progress_ms": progress_ms(&cluster, chrono::Utc::now().timestamp_millis()),
+    "progress_ms": progress_ms(cluster, chrono::Utc::now().timestamp_millis()),
     "is_playing": state.is_playing && !state.is_paused,
     "item": item,
     "currently_playing_type": kind,
-    "actions": { "disallows": {} },
-  }))
+    "actions": playback_actions(cluster),
+  })
 }
 
 pub async fn devices(session: &SpotifySession) -> anyhow::Result<Value> {
@@ -505,6 +557,11 @@ async fn send_command(
   explicit_device: bool,
   command: Value,
 ) -> anyhow::Result<Value> {
+  #[cfg(test)]
+  if let Ok(connect) = CONNECT.try_with(Arc::clone) {
+    connect.sent.send((to.to_owned(), command)).unwrap();
+    return Ok(Value::Null);
+  }
   session
     .session()
     .spclient()
@@ -523,7 +580,38 @@ async fn command(
   command: Value,
 ) -> anyhow::Result<Value> {
   let observer = observer(session).await?;
-  let to = target(&observer.cluster(), query)?;
+  // Both acquiring the session and registering the observer can suspend.
+  // Check the app and the latest cluster together after those waits, then
+  // release the app before handing the command to SpClient.
+  let seek = crate::infra::network::playback::CONNECT_SEEK
+    .try_with(Clone::clone)
+    .ok();
+  let guard = match &seek {
+    Some((app, generation)) => {
+      let app = app.lock().await;
+      if app.connect_seek_origin(*generation).is_none() {
+        return Ok(Value::Null);
+      }
+      Some(app)
+    }
+    None => None,
+  };
+  let cluster = observer.cluster();
+  if !matches_expected_playback(&cluster, query) {
+    return Ok(Value::Null);
+  }
+  if command["endpoint"] == "seek_to"
+    && playback_actions(&cluster)
+      .disallows
+      .contains(&rspotify::model::DisallowKey::Seeking)
+  {
+    return Err(api_error(
+      StatusCode::FORBIDDEN,
+      "Player command failed: Restriction violated",
+    ));
+  }
+  let to = target(&cluster, query)?;
+  drop(guard);
   send_command(
     session,
     &observer,
@@ -532,6 +620,11 @@ async fn command(
     command,
   )
   .await
+}
+
+fn matches_expected_playback(cluster: &Cluster, query: &[(&str, String)]) -> bool {
+  query_value(query, "expected_device").is_none_or(|id| id == cluster.active_device_id)
+    && query_value(query, "expected_uri").is_none_or(|uri| uri == cluster.player_state.track.uri)
 }
 
 fn is_playing_on(cluster: &Cluster, device_id: &str) -> bool {
@@ -776,6 +869,79 @@ pub async fn transfer(session: &SpotifySession, body: Option<&Value>) -> anyhow:
 mod tests {
   use super::*;
 
+  pub(super) struct RecordingConnect {
+    pub(super) preparing: tokio::sync::Notify,
+    pub(super) release: tokio::sync::Notify,
+    pub(super) observer: Arc<Observer>,
+    pub(super) sent: std::sync::mpsc::Sender<(String, Value)>,
+  }
+
+  #[tokio::test]
+  async fn previous_during_connect_preparation_cancels_only_the_old_submission() {
+    use crate::core::{app::App, auth::SpotifyLogin, user_config::UserConfig};
+    use crate::infra::{network::Network, spotify::paging_tests::with_filtered_pages};
+    use rspotify::prelude::Id;
+
+    for restart in [false, true] {
+      let (tx, rx) = std::sync::mpsc::channel();
+      let app = Arc::new(tokio::sync::Mutex::new(App::new(
+        tx,
+        UserConfig::new(),
+        Some(std::time::SystemTime::now()),
+      )));
+      let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+      let ctx = crate::core::test_helpers::playing_with_art("a", "");
+      let mut cluster = Cluster::new();
+      cluster.active_device_id = ctx.device.id.clone().unwrap();
+      cluster
+        .player_state
+        .mut_or_insert_default()
+        .track
+        .mut_or_insert_default()
+        .uri = ctx.item.as_ref().unwrap().id().unwrap().uri();
+      let (sent, commands) = std::sync::mpsc::channel();
+      let connect = Arc::new(RecordingConnect {
+        preparing: Default::default(),
+        release: Default::default(),
+        observer: Arc::new(Observer {
+          cluster: Mutex::new(cluster),
+        }),
+        sent,
+      });
+      app.lock().await.accept_playback_poll(ctx);
+      app.lock().await.seek_to(90_000);
+      let run = async {
+        let prepare = network.handle_network_event(rx.try_recv().unwrap());
+        let interrupt = async {
+          connect.preparing.notified().await;
+          if restart {
+            app.lock().await.previous_track();
+          }
+          connect.release.notify_one();
+        };
+        tokio::join!(prepare, interrupt);
+        if restart {
+          network.handle_network_event(rx.try_recv().unwrap()).await;
+        }
+      };
+      tokio::time::timeout(
+        Duration::from_secs(5),
+        CONNECT.scope(connect.clone(), with_filtered_pages(run)),
+      )
+      .await
+      .unwrap();
+      let target = if restart { 0 } else { 90_000 };
+      assert_eq!(
+        commands.try_iter().collect::<Vec<_>>(),
+        vec![(
+          "external".to_owned(),
+          json!({"endpoint":"seek_to", "value":target, "position":target})
+        )]
+      );
+      assert!(rx.try_recv().is_err());
+    }
+  }
+
   #[test]
   fn speaker_login_errors_keep_the_full_cause_chain_in_every_language() {
     use crate::core::i18n::{Language, EN, ZH_HANS, ZH_HANT};
@@ -987,6 +1153,101 @@ mod tests {
     assert_eq!(device_type(DeviceType::OBSERVER), "Unknown");
   }
 
+  impl crate::core::app::App {
+    pub(crate) fn connect_episode_fixture(
+      denied: Option<bool>,
+    ) -> rspotify::model::CurrentPlaybackContext {
+      Self::connect_episode_with(|cluster| {
+        if let Some(deny) = denied {
+          let state = cluster.player_state.mut_or_insert_default();
+          let restrictions = state.restrictions.mut_or_insert_default();
+          if deny {
+            restrictions
+              .disallow_seeking_reasons
+              .push("disallowed_by_track".into());
+            restrictions
+              .disallow_skipping_next_reasons
+              .push("no_next_track".into());
+          }
+        }
+      })
+    }
+
+    pub(crate) fn connect_episode_with(
+      configure: impl FnOnce(&mut Cluster),
+    ) -> rspotify::model::CurrentPlaybackContext {
+      use crate::infra::network::requests::normalize_spotify_payload;
+      let id = librespot_core::SpotifyId::from_base62("0123456789012345678901").unwrap();
+      let episode = Episode::try_from(&librespot_protocol::metadata::Episode {
+        gid: Some(id.to_raw().to_vec()),
+        name: Some("Episode".into()),
+        duration: Some(7_200_000),
+        ..Default::default()
+      })
+      .unwrap();
+      let mut cluster = Cluster::new();
+      cluster.active_device_id = "phone".into();
+      let mut phone = device("Phone", DeviceType::SMARTPHONE, false);
+      phone
+        .disallow_transfer_reasons
+        .push("not_transferable".into());
+      cluster.device.insert("phone".into(), phone);
+      let state = cluster.player_state.mut_or_insert_default();
+      state.timestamp = 1_700_000_000_000;
+      state.position_as_of_timestamp = 60_000;
+      state.is_paused = true;
+      state.is_playing = true;
+      state.duration = episode.duration.into();
+      state.track.mut_or_insert_default().uri = episode.id.to_string();
+      configure(&mut cluster);
+      let mut value = playback_json(
+        &cluster,
+        &cluster.device["phone"],
+        Some(json::episode_full(&episode)),
+      );
+      normalize_spotify_payload(&mut value);
+      serde_json::from_value(value).unwrap()
+    }
+  }
+
+  #[test]
+  fn connect_restrictions_survive_conversion_and_keep_previous_separate() {
+    use crate::core::{action::Action, app::App, user_config::UserConfig};
+    use crate::infra::network::IoEvent;
+    use rspotify::model::DisallowKey;
+    for denied in [None, Some(false), Some(true)] {
+      let context = App::connect_episode_fixture(denied);
+      assert!(!context.device.is_restricted);
+      let denied = denied.unwrap_or(false);
+      assert_eq!(
+        context.actions.disallows.contains(&DisallowKey::Seeking),
+        denied
+      );
+      assert_eq!(
+        context
+          .actions
+          .disallows
+          .contains(&DisallowKey::SkippingNext),
+        denied
+      );
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, UserConfig::new(), Some(std::time::SystemTime::now()));
+      app.accept_playback_poll(context);
+      app.apply(Action::SeekForward);
+      if denied {
+        app.apply(Action::SeekBackward);
+        app.apply(Action::SeekTo(0));
+        app.apply(Action::NextTrack);
+        assert!(rx.try_recv().is_err());
+        app.apply(Action::PreviousTrack);
+        assert!(matches!(rx.try_recv(), Ok(IoEvent::PreviousTrack)));
+      } else {
+        assert!(matches!(rx.try_recv(), Ok(IoEvent::ConnectSeek(90_000, _))));
+      }
+      assert!(rx.try_recv().is_err());
+    }
+  }
+
   #[test]
   fn a_device_deserializes_as_a_web_api_device() {
     let value = device_json("d1", &device("Phone", DeviceType::SMARTPHONE, false), true);
@@ -1094,6 +1355,25 @@ mod tests {
     assert_eq!(context_kind("spotify:playlist:x"), "playlist");
     assert_eq!(context_kind("spotify:album:y"), "album");
     assert_eq!(context_kind("garbage"), "unknown");
+  }
+
+  #[test]
+  fn connect_seek_checks_the_observer_even_before_the_next_poll() {
+    let mut cluster = Cluster::new();
+    cluster.active_device_id = "phone".into();
+    let query = [
+      ("expected_device", "phone".into()),
+      ("expected_uri", "spotify:track:a".into()),
+    ];
+    let state = cluster.player_state.mut_or_insert_default();
+    state.track.mut_or_insert_default().uri = "spotify:track:a".into();
+    assert!(matches_expected_playback(&cluster, &query));
+    cluster.active_device_id = "speaker".into();
+    assert!(!matches_expected_playback(&cluster, &query));
+    cluster.active_device_id = "phone".into();
+    let state = cluster.player_state.mut_or_insert_default();
+    state.track.mut_or_insert_default().uri = "spotify:track:b".into();
+    assert!(!matches_expected_playback(&cluster, &query));
   }
 
   #[test]

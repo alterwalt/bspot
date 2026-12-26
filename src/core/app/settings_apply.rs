@@ -1024,6 +1024,10 @@ impl App {
     if !self.save_soloist_key_row() && self.user_config.behavior.playback_engine != engine_before {
       self.playback_engine_changed();
     }
+    #[cfg(feature = "tui")]
+    if self.view.player.started {
+      settings_error = settings_error.or(self.user_config.resolve_page_bindings());
+    }
     self.refresh_language();
     self.refresh_settings_labels();
     #[cfg(feature = "art-decode")]

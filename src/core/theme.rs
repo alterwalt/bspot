@@ -270,6 +270,7 @@ pub enum ThemePreset {
   GruvboxLight,
   GruvboxCove,
   CatppuccinMocha,
+  CatppuccinFrappe,
   TokyoNight,
   Kanagawa,
   Custom, // When user has manually customized colors
@@ -291,6 +292,7 @@ impl ThemePreset {
       ThemePreset::GruvboxLight,
       ThemePreset::GruvboxCove,
       ThemePreset::CatppuccinMocha,
+      ThemePreset::CatppuccinFrappe,
       ThemePreset::TokyoNight,
       ThemePreset::Kanagawa,
       ThemePreset::Custom,
@@ -312,6 +314,7 @@ impl ThemePreset {
       ThemePreset::GruvboxLight => "Gruvbox Light",
       ThemePreset::GruvboxCove => "Gruvbox Cove",
       ThemePreset::CatppuccinMocha => "Catppuccin Mocha",
+      ThemePreset::CatppuccinFrappe => "Catppuccin Frappé",
       ThemePreset::TokyoNight => "Tokyo Night",
       ThemePreset::Kanagawa => "Kanagawa",
       ThemePreset::Custom => "Custom",
@@ -333,6 +336,7 @@ impl ThemePreset {
       "Gruvbox Light" => ThemePreset::GruvboxLight,
       "Gruvbox Cove" => ThemePreset::GruvboxCove,
       "Catppuccin Mocha" => ThemePreset::CatppuccinMocha,
+      "Catppuccin Frappé" | "Catppuccin Frappe" => ThemePreset::CatppuccinFrappe,
       "Tokyo Night" => ThemePreset::TokyoNight,
       "Kanagawa" => ThemePreset::Kanagawa,
       _ => ThemePreset::Custom,
@@ -573,6 +577,26 @@ impl ThemePreset {
         background: Color::Rgb(40, 40, 40),               // bg0
         header: Color::Rgb(184, 187, 38),                 // green
         highlighted_lyrics: Color::Rgb(184, 187, 38),     // green
+      },
+      ThemePreset::CatppuccinFrappe => Theme {
+        analysis_bar: Color::Rgb(129, 200, 190),
+        analysis_bar_text: Color::Rgb(198, 208, 245),
+        active: Color::Rgb(166, 209, 137),
+        banner: Color::Rgb(140, 170, 238),
+        error_border: Color::Rgb(231, 130, 132),
+        error_text: Color::Rgb(231, 130, 132),
+        hint: Color::Rgb(239, 159, 118),
+        hovered: Color::Rgb(140, 170, 238),
+        inactive: Color::Rgb(131, 139, 167),
+        playbar_background: Color::Reset,
+        playbar_progress: Color::Rgb(129, 200, 190),
+        playbar_progress_text: Color::Rgb(198, 208, 245),
+        playbar_text: Color::Rgb(198, 208, 245),
+        selected: Color::Rgb(166, 209, 137),
+        text: Color::Rgb(198, 208, 245),
+        background: Color::Reset,
+        header: Color::Rgb(140, 170, 238),
+        highlighted_lyrics: Color::Rgb(166, 209, 137),
       },
       ThemePreset::CatppuccinMocha => Theme {
         analysis_bar: Color::Rgb(166, 227, 161),      // Green

@@ -47,49 +47,33 @@ pub type MprisHandle = Option<std::sync::Arc<mpris::MprisManager>>;
 #[cfg(not(all(feature = "mpris", target_os = "linux")))]
 pub type MprisHandle = Option<()>;
 
-/// Identity of the currently-playing track, used by the shared track-change
-/// detector to fire lyrics + cover-art fetches exactly once per track (rather
-/// than every tick). Title + artists + album + duration distinguishes tracks
-/// across every source without depending on a source-specific id.
-type TrackIdentity = (String, Vec<String>, String, u32);
-
-fn track_identity(snapshot: &crate::infra::media_metadata::PlaybackSnapshot) -> TrackIdentity {
-  (
-    snapshot.metadata.title.clone(),
-    snapshot.metadata.artists.clone(),
-    snapshot.metadata.album.clone(),
-    snapshot.metadata.duration_ms,
-  )
-}
-
 /// The base62 id that gets Spotify's own lyrics; `None` keeps the LRCLIB lookup.
 fn spotify_lyrics_id(item_uri: Option<&str>) -> Option<String> {
   let id = item_uri?.strip_prefix("spotify:track:")?;
   (id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| id.to_string())
 }
 
-/// Fetch a track's lyrics, or publish "not found" at once when the user turned lyrics off.
-fn request_track_lyrics(
-  app: &mut App,
-  title: String,
-  artists: Vec<String>,
-  duration_secs: f64,
-  item_uri: Option<&str>,
-) {
-  app.desired_lyrics_identity = Some((title.clone(), artists.join(", ")));
-  if app.user_config.behavior.enable_lyrics {
-    app.dispatch(IoEvent::GetLyrics(
-      title,
-      artists,
-      duration_secs,
-      spotify_lyrics_id(item_uri),
-    ));
-  } else {
-    app.set_lyrics(crate::core::app::LyricsStatus::NotFound, None, false);
-    app
-      .plugin_data_generations
-      .bump(crate::core::app::PluginDataKind::Lyrics);
+/// Invalidate the previous lines when changing requests, not when the
+/// service worker eventually picks up the event.
+pub(crate) fn sync_lyrics(app: &mut App, identity: Option<crate::core::app::LyricsIdentity>) {
+  use crate::core::app::{LyricsStatus, PluginDataKind};
+  if identity == app.desired_lyrics_identity {
+    return;
   }
+  app.view.lyrics_view.reset();
+  app.desired_lyrics_identity = identity.clone();
+  let status = match identity {
+    Some(track) if !track.episode && app.user_config.behavior.enable_lyrics => {
+      app.set_lyrics(LyricsStatus::Loading, None, false);
+      let spotify_id = spotify_lyrics_id(track.uri.as_deref());
+      app.dispatch(IoEvent::GetLyrics(track, spotify_id));
+      return;
+    }
+    Some(_) => LyricsStatus::NotFound,
+    None => LyricsStatus::NotStarted,
+  };
+  app.set_lyrics(status, None, false);
+  app.plugin_data_generations.bump(PluginDataKind::Lyrics);
 }
 
 /// Resolve what cover art to fetch for the track described by `snapshot`.
@@ -166,9 +150,6 @@ pub struct Driver {
   #[cfg(all(feature = "mpris", target_os = "linux"))]
   mpris_state: presence::MprisState,
   window_title: presence::WindowTitleState,
-  /// Last track the shared detector fired lyrics for, so the lookup re-fires
-  /// only on an actual track change rather than every tick.
-  last_track_identity: Option<TrackIdentity>,
   /// The item and position the last tick saw, so "Up next" refreshes on every
   /// playback transition, a repeated track included.
   last_playback_mark: plan::PlaybackMark,
@@ -253,7 +234,6 @@ impl Driver {
       #[cfg(all(feature = "mpris", target_os = "linux"))]
       mpris_state: presence::MprisState::default(),
       window_title: presence::WindowTitleState::default(),
-      last_track_identity: None,
       last_playback_mark: plan::PlaybackMark::default(),
       play_counter: play_count::PlayCounter::default(),
       #[cfg(feature = "art-decode")]
@@ -322,51 +302,8 @@ impl Driver {
 
       self.play_counter.tick(app, snapshot.as_ref());
 
-      // Lyrics fire once per track (identity latch): their inputs — title,
-      // artist, duration — ARE the identity, so they are correct at the
-      // instant the identity changes.
-      let identity = snapshot.as_ref().map(track_identity);
-      if identity != self.last_track_identity {
-        self.last_track_identity = identity;
-        app.view.lyrics_view.reset();
-        match snapshot.as_ref() {
-          Some(snapshot) => {
-            use crate::infra::media_metadata::PlaybackItemKind;
-            // LRCLIB lookup by title + artist + duration. Source agnostic;
-            // radio (duration 0) simply resolves to "not found". Podcast
-            // episodes have no lyrics, so skip the lookup and show the
-            // not-found message rather than stale lyrics.
-            if snapshot.item_kind == PlaybackItemKind::Track {
-              let title = snapshot.metadata.title.clone();
-              // The identity latch keys on the joined display credit, but the
-              // LRCLIB lookup needs the structured artist list so it can fall
-              // back to the primary artist alone for collaborations (#410).
-              let artists = snapshot.metadata.artists.clone();
-              request_track_lyrics(
-                app,
-                title,
-                artists,
-                snapshot.metadata.duration_ms as f64 / 1000.0,
-                snapshot.item_uri.as_deref(),
-              );
-            } else {
-              app.desired_lyrics_identity = None;
-              app.set_lyrics(crate::core::app::LyricsStatus::NotFound, None, false);
-              app
-                .plugin_data_generations
-                .bump(crate::core::app::PluginDataKind::Lyrics);
-            }
-          }
-          None => {
-            app.desired_lyrics_identity = None;
-            // Nothing is playing: reset so no stale lyrics linger.
-            app.set_lyrics(crate::core::app::LyricsStatus::NotStarted, None, false);
-            app
-              .plugin_data_generations
-              .bump(crate::core::app::PluginDataKind::Lyrics);
-          }
-        }
-      }
+      let identity = app.lyrics_identity(snapshot.as_ref());
+      sync_lyrics(app, identity);
 
       // "Up next" follows every playback transition, including the same
       // track starting again, which leaves the lyrics identity unchanged.
@@ -1058,11 +995,20 @@ mod tests {
     }
   }
 
+  fn lyric_track() -> crate::core::app::LyricsIdentity {
+    crate::core::app::LyricsIdentity {
+      title: "One".into(),
+      artists: vec!["Two".into()],
+      duration_ms: 180_000,
+      ..Default::default()
+    }
+  }
+
   #[test]
   fn a_track_change_fetches_lyrics_when_lyrics_are_on() {
     let (mut app, rx) = app_on(RouteId::Home, ActiveBlock::Home, false);
 
-    request_track_lyrics(&mut app, "One".into(), vec!["Two".into()], 180.0, None);
+    sync_lyrics(&mut app, Some(lyric_track()));
 
     assert!(matches!(rx.try_recv(), Ok(IoEvent::GetLyrics(..))));
   }
@@ -1072,17 +1018,14 @@ mod tests {
     let (mut app, rx) = app_on(RouteId::Home, ActiveBlock::Home, false);
     app.user_config.behavior.enable_lyrics = false;
 
-    request_track_lyrics(&mut app, "One".into(), vec!["Two".into()], 180.0, None);
+    sync_lyrics(&mut app, Some(lyric_track()));
 
     assert!(rx.try_recv().is_err());
     assert_eq!(
       app.lyrics_status(),
       crate::core::app::LyricsStatus::NotFound
     );
-    assert_eq!(
-      app.desired_lyrics_identity,
-      Some(("One".to_string(), "Two".to_string()))
-    );
+    assert_eq!(app.desired_lyrics_identity, Some(lyric_track()));
   }
 
   #[test]

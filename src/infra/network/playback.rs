@@ -31,6 +31,13 @@ use std::sync::Arc;
 
 const MAX_API_PLAYBACK_URIS: usize = 100;
 
+// Scope the cancellation check to this request future, not the shared session
+// or the wire query. Bare CLI seeks don't carry an item-bound gesture.
+#[cfg(feature = "spotify-session")]
+tokio::task_local! {
+  pub(crate) static CONNECT_SEEK: (Arc<tokio::sync::Mutex<super::App>>, u64);
+}
+
 /// Playback polls that must fail 401 back-to-back before the full-screen error
 /// route is shown. Below the threshold the poll simply tries again on its next
 /// tick, which is what actually recovers the intermittent player-service 401s
@@ -69,6 +76,7 @@ pub trait PlaybackNetwork {
   async fn previous_track(&mut self);
   async fn force_previous_track(&mut self);
   async fn seek(&mut self, position_ms: u32);
+  async fn connect_seek(&mut self, position_ms: u32, generation: u64);
   async fn shuffle(&mut self, shuffle_state: bool);
   async fn repeat(&mut self, repeat_state: RepeatState);
   async fn change_volume(&mut self, volume: u8);
@@ -159,22 +167,6 @@ fn api_playback_body(
       Some(body)
     }
     (None, None) => None,
-  }
-}
-
-fn playable_item_id(item: &PlayableItem) -> Option<String> {
-  match item {
-    PlayableItem::Track(track) => track.id.as_ref().map(|id| id.id().to_string()),
-    PlayableItem::Episode(episode) => Some(episode.id.id().to_string()),
-    PlayableItem::Unknown(_) => None,
-  }
-}
-
-fn playable_item_name(item: &PlayableItem) -> Option<&str> {
-  match item {
-    PlayableItem::Track(track) => Some(&track.name),
-    PlayableItem::Episode(episode) => Some(&episode.name),
-    PlayableItem::Unknown(_) => None,
   }
 }
 
@@ -629,20 +621,6 @@ async fn suppressed_transient_native_command_error(network: &Network, e: &anyhow
     || suppressed_restriction_violation_while_pending(network, e).await
 }
 
-fn api_confirms_native_info_is_current(
-  native_name: &str,
-  item: &PlayableItem,
-  last_track_id: Option<&str>,
-) -> bool {
-  if playable_item_name(item) == Some(native_name) {
-    return true;
-  }
-
-  playable_item_id(item)
-    .as_deref()
-    .is_some_and(|api_id| Some(api_id) == last_track_id)
-}
-
 #[cfg(feature = "streaming")]
 #[derive(Clone, Copy, Debug)]
 struct StaleApiItemContext {
@@ -682,57 +660,18 @@ async fn current_streaming_player(
 #[cfg(feature = "streaming")]
 async fn is_native_streaming_active_for_playback(network: &Network) -> bool {
   let app = network.app.lock().await;
-  let streaming_player = app.streaming_player.clone();
-  let player_connected = streaming_player.as_ref().is_some_and(|p| p.is_available());
-
-  if !player_connected {
-    return false;
-  }
-
-  let native_device_name = streaming_player
-    .as_ref()
-    .map(|p| p.device_name().to_lowercase());
-
-  // If no context yet (e.g., at startup), use the app state flag which is
-  // set when the native streaming device is activated/selected.
-  let Some(ref ctx) = app.current_playback_context else {
-    return app.is_streaming_active;
-  };
-
-  // First, check if the current playback device matches the native streaming device ID
-  if let (Some(current_id), Some(native_id)) =
-    (ctx.device.id.as_ref(), app.native_device_id.as_ref())
-  {
-    if current_id == native_id {
-      return true;
-    }
-  }
-
-  // Fallback: strict name match (case-insensitive), but only while we have
-  // fresh native activity or a recent explicit activation. After a recovery,
-  // Spotify can keep returning the old "spotatui" device while the new native
-  // player is connected but stopped/not active.
-  if let Some(native_name) = native_device_name.as_ref() {
-    let current_device_name = ctx.device.name.to_lowercase();
-    if current_device_name == native_name.as_str() && app.has_fresh_native_activity() {
-      return true;
-    }
-  }
-
-  // The user explicitly selected the native device very recently; honor that
-  // intent even when the API context hasn't caught up yet (the brief pre-poll
-  // window). `is_streaming_active` is re-derived from real Spotify state on the
-  // next poll, so this cannot reintroduce the #254 device hijack. (#282)
-  if app.is_streaming_active
-    && app
-      .last_device_activation
-      .is_some_and(|instant| instant.elapsed() < Duration::from_secs(5))
-  {
-    return true;
-  }
-
-  // No match - not the active device
-  false
+  // Share the foreground's id-before-name rule. Only a recent explicit
+  // activation can outrank a lagging poll, never a completed handoff (#282).
+  app.is_native_streaming_active_for_playback()
+    || (!app.native_handed_off()
+      && app.is_streaming_active
+      && app
+        .last_device_activation
+        .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+      && app
+        .streaming_player
+        .as_ref()
+        .is_some_and(|p| p.is_available()))
 }
 
 /// Resolve the transport backend for a *symmetric* playback operation
@@ -1197,29 +1136,27 @@ impl PlaybackNetwork for Network {
         }
 
         #[cfg(feature = "streaming")]
-        let native_streaming_was_active = app.is_streaming_active;
+        let native_streaming_was_active = app.is_streaming_active && !app.native_handed_off();
         #[cfg(feature = "streaming")]
-        let native_activation_was_pending = app.native_activation_pending;
-        let native_track_id_before_api = app.last_track_id.clone();
+        let native_activation_was_pending =
+          app.native_activation_pending && !app.native_handed_off();
+        // Compare before a poll can publish its own track id. TrackChanged
+        // and Playing may have arrived while this request was in flight.
+        let native_track_id_before_api = app.last_track_id.as_deref();
         #[cfg(feature = "streaming")]
         let native_track_id_present = native_track_id_before_api.is_some();
         #[cfg(feature = "streaming")]
         let api_item_matches_native_track = c
           .item
           .as_ref()
-          .and_then(playable_item_id)
-          .as_deref()
-          .is_some_and(|api_id| Some(api_id) == native_track_id_before_api.as_deref());
+          .and_then(|item| crate::core::app::native_id_matches(item, native_track_id_before_api))
+          .unwrap_or(false);
         let api_item_confirms_native_info = app
           .native_track_info
           .as_ref()
           .zip(c.item.as_ref())
           .is_some_and(|(native_info, item)| {
-            api_confirms_native_info_is_current(
-              &native_info.name,
-              item,
-              native_track_id_before_api.as_deref(),
-            )
+            native_info.matches_item(item, native_track_id_before_api)
           });
         #[cfg(feature = "streaming")]
         let stale_api_item_for_native =
@@ -1321,7 +1258,7 @@ impl PlaybackNetwork for Network {
         if !stale_api_item_for_native {
           // Cover art (Spotify album/episode image) is fetched by the shared
           // track-change detector in `core/driver/`, from the snapshot's image URL.
-          app.current_playback_context = Some(c);
+          app.accept_playback_poll(c);
           app.set_spotify_context_name(context_name);
           // Soloist's WebSocket is newer than the cluster the poll read.
           #[cfg(feature = "soloist")]
@@ -2438,6 +2375,43 @@ impl PlaybackNetwork for Network {
     });
   }
 
+  async fn connect_seek(&mut self, position_ms: u32, generation: u64) {
+    let mut query = vec![("position_ms", position_ms.to_string())];
+    {
+      let app = self.app.lock().await;
+      let Some(origin) = app.connect_seek_origin(generation) else {
+        return;
+      };
+      #[cfg(feature = "soloist")]
+      if let Some(link) = app.soloist_link().filter(|_| app.soloist_is_target()) {
+        link.send(crate::infra::soloist::protocol::Command::Seek(
+          position_ms.into(),
+        ));
+        return;
+      }
+      if let Some(device) = &origin.device {
+        query.push(("expected_device", device.clone()));
+      }
+      if let Some(uri) = &origin.item {
+        query.push(("expected_uri", uri.clone()));
+      }
+    }
+    // Unlike a bare CLI command, the gesture must not activate a saved device
+    // on NO_ACTIVE_DEVICE. The observer checks the destination again at send.
+    let request = self.spotify_api_request_json(Method::PUT, "me/player/seek", &query, None);
+    #[cfg(feature = "spotify-session")]
+    let request = CONNECT_SEEK.scope((self.app.clone(), generation), request);
+    let result = request.await;
+    let mut app = self.app.lock().await;
+    if app.connect_seek_origin(generation).is_none() {
+      return;
+    }
+    match result {
+      Ok(_) => app.poll_playback_soon(),
+      Err(e) => super::report_request_error(&mut app, e),
+    }
+  }
+
   async fn seek(&mut self, position_ms: u32) {
     if decoded_source_owns_playback(self).await {
       return;
@@ -2758,8 +2732,12 @@ impl PlaybackNetwork for Network {
 
       #[cfg(feature = "streaming")]
       {
-        // If transferring away from native, update flag
+        // A transfer can beat the first confirming poll after activation.
+        // Its old TrackChanged must not make the new device look stale.
         app.is_streaming_active = false;
+        app.native_activation_pending = false;
+        app.native_track_info = None;
+        app.native_is_playing = None;
         app.native_playback_origin = None;
         app.clear_native_playback_recovery();
       }
@@ -3062,6 +3040,8 @@ impl PlaybackNetwork for Network {
   }
 
   async fn get_queue(&mut self) {
+    #[cfg(feature = "tui")]
+    let origin = self.app.lock().await.transport_origin();
     match self
       .spotify_get_typed::<CurrentUserQueue>("me/player/queue", &[])
       .await
@@ -3078,6 +3058,8 @@ impl PlaybackNetwork for Network {
         };
         let mut app = self.app.lock().await;
         app.queue = Some(domain_queue);
+        #[cfg(feature = "tui")]
+        app.note_queue_origin(origin);
         app
           .plugin_data_generations
           .bump(crate::core::app::PluginDataKind::Queue);
@@ -3882,37 +3864,40 @@ mod tests {
     assert_eq!(offset, Some(json!({ "position": 3 })));
   }
 
-  #[test]
-  fn api_confirms_native_info_when_names_match() {
-    let item = full_track("0000000000000000000001", "Current Song");
+  fn native_track(name: &str) -> crate::core::app::NativeTrackInfo {
+    crate::core::app::NativeTrackInfo {
+      name: name.to_string(),
+      ..Default::default()
+    }
+  }
 
-    assert!(api_confirms_native_info_is_current(
-      "Current Song",
-      &item,
-      Some("different-id")
-    ));
+  #[test]
+  fn api_matches_names_only_when_an_identity_is_missing() {
+    let mut item = full_track("0000000000000000000001", "Current Song");
+    let info = native_track("Current Song");
+    assert!(info.matches_item(&item, None));
+    assert!(!info.matches_item(&item, Some("0000000000000000000002")));
+    assert!(!info.matches_item(&item, Some("spotify:episode:0000000000000000000001")));
+    if let PlayableItem::Track(t) = &mut item {
+      t.id = None;
+    }
+    assert!(info.matches_item(&item, Some("0000000000000000000001")));
   }
 
   #[test]
   fn api_confirms_native_info_when_current_id_matches_even_if_name_differs() {
     let item = full_track("0000000000000000000001", "Stranger Thing");
 
-    assert!(api_confirms_native_info_is_current(
-      "Greater Together",
-      &item,
-      Some("0000000000000000000001")
-    ));
+    let info = native_track("Greater Together");
+    assert!(info.matches_item(&item, Some("0000000000000000000001")));
+    assert!(info.matches_item(&item, Some("spotify:track:0000000000000000000001")));
   }
 
   #[test]
   fn api_does_not_confirm_stale_api_item_for_different_native_track() {
     let item = full_track("0000000000000000000001", "Old API Song");
 
-    assert!(!api_confirms_native_info_is_current(
-      "New Native Song",
-      &item,
-      Some("0000000000000000000002")
-    ));
+    assert!(!native_track("New Native Song").matches_item(&item, Some("0000000000000000000002")));
   }
 
   #[cfg(feature = "streaming")]

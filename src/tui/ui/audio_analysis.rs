@@ -36,6 +36,10 @@ fn visualizer_block<'a>() -> Block<'a> {
 /// visualizer shows neither full screen nor in a pane.
 #[allow(dead_code)]
 pub fn visualizer_inner_width(app: &App) -> Option<u16> {
+  if app.player_visible() {
+    let area = crate::tui::layout::player_areas(app).spectrum;
+    return (area.width > 2 && area.height > 2).then(|| area.width - 2);
+  }
   let (root, margin) = if app.get_current_route().active_block == ActiveBlock::Analysis {
     (
       Rect::new(0, 0, app.view.size.width, app.view.size.height),
@@ -160,43 +164,7 @@ pub fn draw_in(f: &mut Frame<'_>, app: &App, area: Rect, margin: u16) {
     let inner_area = bar_chart_block.inner(visualizer_area);
     f.render_widget(bar_chart_block, visualizer_area);
 
-    // Render the appropriate visualizer based on user setting
-    #[cfg(feature = "milkdrop")]
-    if app.view.milkdrop {
-      super::milkdrop::render(f.buffer_mut(), inner_area);
-      return;
-    }
-    match visualizer_style {
-      VisualizerStyle::BarGraph => render_bar_graph(f, &spectrum.bands, inner_area),
-      VisualizerStyle::Cava => render_cava(
-        f,
-        &spectrum.bands,
-        inner_area,
-        app.user_config.theme.analysis_bar.into(),
-      ),
-      VisualizerStyle::HeadUnit => head_unit::render(
-        f.buffer_mut(),
-        inner_area,
-        &spectrum.bands,
-        &app.user_config.theme,
-        &head_unit_view(app),
-        Instant::now(),
-      ),
-      style => {
-        if let Some(retro_style) = retro_style(style) {
-          let view = head_unit_view(app);
-          let frame = retro::Frame {
-            audio: retro::Audio {
-              bands: &spectrum.bands,
-              wave: &spectrum.wave,
-            },
-            view: &view,
-            now: Instant::now(),
-          };
-          retro::render(retro_style, f.buffer_mut(), inner_area, &frame);
-        }
-      }
-    }
+    draw_spectrum(f, app, inner_area);
   } else {
     // No audio capture available
     let no_capture_text = vec![
@@ -222,6 +190,59 @@ pub fn draw_in(f: &mut Frame<'_>, app: &App, area: Rect, margin: u16) {
       .block(bar_chart_block)
       .style(Style::default().fg(app.user_config.theme.text.into()));
     f.render_widget(empty_p, visualizer_area);
+  }
+}
+
+pub(super) fn draw_spectrum(f: &mut Frame<'_>, app: &App, inner_area: Rect) {
+  if inner_area.is_empty() {
+    return;
+  }
+  let Some(spectrum) = &app.spectrum_data else {
+    f.render_widget(Paragraph::new(app.strings().screens.no_capture), inner_area);
+    return;
+  };
+  // A silent buffer is still a working monitor. Show the real (possibly flat)
+  // spectrum after the first frames rather than toggling on each quiet beat.
+  #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+  if app.player_visible() && (!app.audio_capture_active || spectrum.written == 0) {
+    f.render_widget(Paragraph::new("Waiting for local audio"), inner_area);
+    return;
+  }
+  #[cfg(feature = "milkdrop")]
+  if app.view.milkdrop && !app.player_visible() {
+    super::milkdrop::render(f.buffer_mut(), inner_area);
+    return;
+  }
+  match app.user_config.behavior.visualizer_style {
+    VisualizerStyle::BarGraph => render_bar_graph(f, &spectrum.bands, inner_area),
+    VisualizerStyle::Cava => render_cava(
+      f,
+      &spectrum.bands,
+      inner_area,
+      app.user_config.theme.analysis_bar.into(),
+    ),
+    VisualizerStyle::HeadUnit => head_unit::render(
+      f.buffer_mut(),
+      inner_area,
+      &spectrum.bands,
+      &app.user_config.theme,
+      &head_unit_view(app),
+      Instant::now(),
+    ),
+    style => {
+      if let Some(retro_style) = retro_style(style) {
+        let view = head_unit_view(app);
+        let frame = retro::Frame {
+          audio: retro::Audio {
+            bands: &spectrum.bands,
+            wave: &spectrum.wave,
+          },
+          view: &view,
+          now: Instant::now(),
+        };
+        retro::render(retro_style, f.buffer_mut(), inner_area, &frame);
+      }
+    }
   }
 }
 

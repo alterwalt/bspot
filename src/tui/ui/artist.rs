@@ -1,12 +1,14 @@
 use super::util::{
-  draw_selectable_list, get_artist_highlight_state, get_color, join_artist_names, release_year,
+  draw_selectable_items, draw_selectable_list, get_artist_highlight_state, get_color,
+  join_artist_names, release_year,
 };
 use crate::core::app::{App, ArtistBlock};
 use crate::core::plugin_api::AlbumInfo;
 use crate::tui::theme::ThemeExt;
-use ratatui::layout::Alignment;
+use ratatui::layout::{Alignment, Margin, Position};
+use ratatui::style::Style;
 use ratatui::text::Span;
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, ListItem, Paragraph};
 use ratatui::{
   layout::{Constraint, Layout, Rect},
   Frame,
@@ -14,22 +16,32 @@ use ratatui::{
 use rspotify::model::PlayableItem;
 use rspotify::prelude::Id;
 
+fn artist_areas(area: Rect, has_related: bool) -> (Rect, Rect, Option<Rect>) {
+  if has_related {
+    let [tracks, albums, related] =
+      area.layout(&Layout::horizontal([Constraint::Percentage(33); 3]));
+    (tracks, albums, Some(related))
+  } else {
+    let [tracks, albums] = area.layout(&Layout::horizontal([Constraint::Percentage(50); 2]));
+    (tracks, albums, None)
+  }
+}
+
+pub(crate) fn top_track_at(app: &App, area: Rect, x: u16, y: u16) -> Option<usize> {
+  let tracks = app.library_songs()?;
+  let (column, _, _) = artist_areas(area, app.artist.as_ref()?.related_artists_visible());
+  let inner = column.inner(Margin::new(1, 1));
+  if !inner.contains(Position { x, y }) {
+    return None;
+  }
+  let index = app.view.artist_top_tracks_scroll_offset.get() + usize::from(y - inner.y);
+  (index < tracks.len()).then_some(index)
+}
+
 pub fn draw_artist_albums(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   if let Some(artist) = &app.artist {
-    let (tracks_area, albums_area, related_artists_area) = if artist.related_artists_visible() {
-      let [tracks, albums, related] = layout_chunk.layout(&Layout::horizontal([
-        Constraint::Percentage(33),
-        Constraint::Percentage(33),
-        Constraint::Percentage(33),
-      ]));
-      (tracks, albums, Some(related))
-    } else {
-      let [tracks, albums] = layout_chunk.layout(&Layout::horizontal([
-        Constraint::Percentage(50),
-        Constraint::Percentage(50),
-      ]));
-      (tracks, albums, None)
-    };
+    let (tracks_area, albums_area, related_artists_area) =
+      artist_areas(layout_chunk, artist.related_artists_visible());
 
     if artist.top_tracks.is_empty() {
       let title = &app.strings().screens.artist_top_tracks(&artist.artist_name);
@@ -50,32 +62,47 @@ pub fn draw_artist_albums(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
 
       f.render_widget(notice, tracks_area);
     } else {
+      let library = app.library_songs().is_some();
+      let player = &app.view.player;
+      let current = player.current.as_ref().and_then(|row| row.uri.as_deref());
+      let context_id = match app
+        .current_playback_context
+        .as_ref()
+        .and_then(|ctx| ctx.item.as_ref())
+      {
+        Some(PlayableItem::Track(track)) => track.id.as_ref().map(|id| id.id()),
+        Some(PlayableItem::Episode(episode)) => Some(episode.id.id()),
+        _ => None,
+      };
       let top_tracks = artist
         .top_tracks
         .iter()
         .map(|top_track| {
-          let mut name = String::new();
-          if let Some(context) = &app.current_playback_context {
-            let track_id = match &context.item {
-              Some(PlayableItem::Track(track)) => track.id.as_ref().map(|id| id.id().to_string()),
-              Some(PlayableItem::Episode(episode)) => Some(episode.id.id().to_string()),
-              _ => None,
-            };
-
-            if track_id.is_some() && track_id == top_track.id {
-              name.push_str("▶ ");
-            }
+          let uri = top_track.uri.as_deref();
+          let playing = if library {
+            uri.is_some() && uri == current
+          } else {
+            context_id.is_some() && context_id == top_track.id.as_deref()
           };
-          name.push_str(&top_track.name);
-          name
+          let mut item = if playing {
+            ListItem::new(Span::raw(format!("▶ {}", top_track.name)))
+          } else {
+            ListItem::new(Span::raw(top_track.name.as_str()))
+          };
+          if library && playing {
+            item = item.style(Style::default().fg(app.user_config.theme.active.into()));
+          } else if library && uri.is_some_and(|uri| player.queued_uris.contains(uri)) {
+            item = item.style(Style::default().fg(app.user_config.theme.hint.into()));
+          }
+          item
         })
-        .collect::<Vec<String>>();
-      draw_selectable_list(
+        .collect();
+      draw_selectable_items(
         f,
         app,
         tracks_area,
         &app.strings().screens.artist_top_tracks(&artist.artist_name),
-        &top_tracks,
+        top_tracks,
         get_artist_highlight_state(app, ArtistBlock::TopTracks),
         Some(artist.selected_top_track_index),
         &app.view.artist_top_tracks_scroll_offset,

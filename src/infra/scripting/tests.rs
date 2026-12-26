@@ -884,7 +884,7 @@ mod drain_tests {
     engine.drain_effects(&mut app);
 
     match rx.try_recv() {
-      Ok(IoEvent::Seek(ms)) => assert_eq!(ms, 30_000),
+      Ok(IoEvent::ConnectSeek(ms, _)) => assert_eq!(ms, 30_000),
       _ => panic!("expected Seek(30000), got unexpected variant (IoEvent is not Debug)"),
     }
   }
@@ -2273,7 +2273,7 @@ mod data_read_tests {
 
     // Track A is playing and its lyrics have landed.
     playing(&mut app, "Track A");
-    app.desired_lyrics_identity = Some(("Track A".to_string(), "The Artist".to_string()));
+    app.desired_lyrics_identity = app.current_lyrics_identity();
     app.set_lyrics(
       LyricsStatus::Found,
       Some(vec![(0, "lyrics for A".to_string())]),
@@ -2303,7 +2303,7 @@ mod data_read_tests {
     );
 
     // The detector then runs and B's lyrics land, bumping the generation.
-    app.desired_lyrics_identity = Some(("Track B".to_string(), "The Artist".to_string()));
+    app.desired_lyrics_identity = app.current_lyrics_identity();
     app.set_lyrics(
       LyricsStatus::Found,
       Some(vec![(0, "lyrics for B".to_string())]),
@@ -2334,7 +2334,7 @@ mod data_read_tests {
       kind: NativeTrackKind::Track,
       image_url: None,
     });
-    app.desired_lyrics_identity = Some(("Track A".to_string(), "The Artist".to_string()));
+    app.desired_lyrics_identity = app.current_lyrics_identity();
     app.set_lyrics(
       LyricsStatus::Found,
       Some(vec![(0, "lyrics for A".to_string())]),

@@ -60,9 +60,16 @@ pub fn draw_input_and_help_box(
   };
   app.view.input_scroll_offset.set(scroll_offset);
 
+  let catalog;
   let input_title = match app.view.input_context {
     InputContext::PlaylistTrackSearch => app.strings().screens.search_playlist,
     InputContext::SavedTrackSearch => app.strings().screens.search_liked,
+    InputContext::GlobalSearch
+      if app.view.player.started && app.active_source == crate::core::source::Source::Spotify =>
+    {
+      catalog = format!(" Spotify Search ({}) ", app.user_config.keys.page_search);
+      &catalog
+    }
     InputContext::GlobalSearch => app.strings().screens.search,
   };
 

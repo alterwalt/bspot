@@ -774,6 +774,95 @@ pub fn spawn_player_event_handler(ctx: PlayerEventContext) {
   });
 }
 
+fn track_changed_info(audio_item: &librespot_metadata::audio::AudioItem) -> app::NativeTrackInfo {
+  use librespot_metadata::audio::UniqueFields;
+  let (artists, album, kind) = match &audio_item.unique_fields {
+    UniqueFields::Track { artists, album, .. } => (
+      artists.0.iter().map(|a| a.name.clone()).collect(),
+      album.clone(),
+      NativeTrackKind::Track,
+    ),
+    UniqueFields::Episode { show_name, .. } => (
+      vec![show_name.clone()],
+      String::new(),
+      NativeTrackKind::Episode,
+    ),
+    UniqueFields::Local { artists, album, .. } => (
+      artists.iter().cloned().collect(),
+      album.clone().unwrap_or_default(),
+      NativeTrackKind::Track,
+    ),
+  };
+  app::NativeTrackInfo {
+    name: audio_item.name.clone(),
+    artists,
+    album,
+    duration_ms: audio_item.duration_ms,
+    kind,
+    // The fork sorts resolved CDN URLs widest-first. An empty session URL
+    // template (or a local file without covers) must leave the fallback open.
+    image_url: audio_item
+      .covers
+      .first()
+      .map(|cover| cover.url.clone())
+      .filter(|url| !url.is_empty()),
+  }
+}
+
+/// Publish identity, duration and position before asking Connect to catch up.
+fn publish_track_changed(app: &mut App, uri: String, info: app::NativeTrackInfo) -> String {
+  // TrackChanged proves the session is processing loads: disarm the watchdog.
+  if app.native_restore_pending.is_none() {
+    app.native_load_watchdog = None;
+  }
+  app.pending_start_playback = None;
+  app.native_backend_pending = false;
+  app.song_progress_ms = 0;
+  app.anchor_native_position(0, false);
+  // Recovery needs the full URI; shuffle and the queue guard use bare ids.
+  let id = app::base62_id_of(&uri).to_string();
+  app.observe_native_track_changed(uri, info.kind, info.duration_ms);
+  app.native_track_info = Some(info);
+  app.last_track_id = Some(id.clone());
+  app.sync_native_shuffle_index(&id);
+  app.instant_since_last_current_playback_poll = Instant::now();
+  app.dispatch(IoEvent::GetCurrentPlayback);
+  id
+}
+
+#[cfg(test)]
+pub(crate) fn deliver_native_episode(app: &mut App) {
+  use librespot_metadata::audio::{AudioItem, UniqueFields};
+  let uri = "spotify:episode:0123456789012345678901";
+  let event = PlayerEvent::TrackChanged {
+    audio_item: Box::new(AudioItem {
+      track_id: librespot_core::SpotifyUri::from_uri(uri).unwrap(),
+      uri: uri.into(),
+      files: Default::default(),
+      name: "Native episode".into(),
+      covers: vec![],
+      language: vec![],
+      duration_ms: 7_200_000,
+      is_explicit: false,
+      availability: Ok(()),
+      alternatives: None,
+      unique_fields: UniqueFields::Episode {
+        description: String::new(),
+        publish_time: librespot_core::date::Date::now_utc(),
+        show_name: "Native show".into(),
+      },
+    }),
+  };
+  let PlayerEvent::TrackChanged { audio_item } = event else {
+    unreachable!()
+  };
+  publish_track_changed(
+    app,
+    audio_item.track_id.to_string(),
+    track_changed_info(&audio_item),
+  );
+}
+
 /// Handle player events from librespot and update app state directly.
 /// This bypasses the Spotify Web API for instant UI updates.
 async fn handle_player_events(
@@ -1202,34 +1291,14 @@ async fn handle_player_events(
       }
       PlayerEvent::TrackChanged { audio_item } => {
         playback_transition_generation.fetch_add(1, Ordering::Relaxed);
-        use librespot_metadata::audio::UniqueFields;
-
-        let (artists, album, kind) = match &audio_item.unique_fields {
-          UniqueFields::Track { artists, album, .. } => {
-            let artist_names: Vec<String> = artists.0.iter().map(|a| a.name.clone()).collect();
-            (artist_names, album.clone(), NativeTrackKind::Track)
-          }
-          UniqueFields::Episode { show_name, .. } => (
-            vec![show_name.clone()],
-            String::new(),
-            NativeTrackKind::Episode,
-          ),
-          UniqueFields::Local { artists, album, .. } => {
-            let artist_vec = artists
-              .as_ref()
-              .map(|a| vec![a.clone()])
-              .unwrap_or_default();
-            let album_str = album.clone().unwrap_or_default();
-            (artist_vec, album_str, NativeTrackKind::Track)
-          }
-        };
+        let info = track_changed_info(&audio_item);
 
         #[cfg(all(feature = "mpris", target_os = "linux"))]
         if let Some(ref mpris) = mpris_manager {
           mpris.set_metadata(
             &audio_item.name,
-            &artists,
-            &album,
+            &info.artists,
+            &info.album,
             audio_item.duration_ms,
             None,
           );
@@ -1239,8 +1308,8 @@ async fn handle_player_events(
         if let Some(ref macos_media) = macos_media_manager {
           macos_media.set_metadata(
             &audio_item.name,
-            &artists,
-            &album,
+            &info.artists,
+            &info.album,
             audio_item.duration_ms,
             None,
           );
@@ -1250,60 +1319,15 @@ async fn handle_player_events(
         if let Some(ref windows_media) = windows_media_manager {
           windows_media.set_metadata(
             &audio_item.name,
-            &artists,
-            &album,
+            &info.artists,
+            &info.album,
             audio_item.duration_ms as u64,
             None,
           );
         }
 
         let mut app = app.lock().await;
-        // A TrackChanged proves the session is processing loads: disarm the
-        // zombie-session watchdog.
-        if app.native_restore_pending.is_none() {
-          app.native_load_watchdog = None;
-        }
-        app.pending_start_playback = None;
-        app.native_backend_pending = false;
-        app.native_track_info = Some(app::NativeTrackInfo {
-          name: audio_item.name.clone(),
-          artists: artists.clone(),
-          album: album.clone(),
-          duration_ms: audio_item.duration_ms,
-          kind,
-          // `covers` arrives widest-first: the pinned librespot fork sorts it
-          // descending by width in `get_covers` (metadata/src/audio/item.rs)
-          // before building the list, and the filter that follows preserves that
-          // order, so `.first()` is the largest. Each url is already a fully
-          // resolved `https://i.scdn.co/image/<file_id>` — the same CDN form the
-          // Web API returns, so the cover-art key stays stable when the polled
-          // context later catches up and takes over. The empty-string filter
-          // matters: librespot substitutes into a session-supplied url template,
-          // so a blank template yields `Some("")`, which would defeat the
-          // fallback below instead of deferring to it. Local files legitimately
-          // carry no covers at all (their art is embedded in the file).
-          image_url: audio_item
-            .covers
-            .first()
-            .map(|cover| cover.url.clone())
-            .filter(|url| !url.is_empty()),
-        });
-
-        app.song_progress_ms = 0;
-        app.anchor_native_position(0, false);
-        // librespot 0.8's `SpotifyUri` Display is the full `spotify:track:<id>`
-        // URI; app-side ids (shuffle index sync, the queue guard,
-        // `last_track_id`) are bare base62, so normalize at the event boundary.
-        // The restore observer keeps the full URI (it canonicalizes internally).
-        let playing_uri = audio_item.track_id.to_string();
-        app.observe_native_track_changed(playing_uri.clone(), kind, audio_item.duration_ms);
-        let playing_id = app::base62_id_of(&playing_uri).to_string();
-        app.last_track_id = Some(playing_id.clone());
-        // Keep the client-side shuffle session pointed at what Spirc actually
-        // plays (also detects a completed repeat-all lap for the reshuffle).
-        app.sync_native_shuffle_index(&playing_id);
-        app.instant_since_last_current_playback_poll = std::time::Instant::now();
-        app.dispatch(IoEvent::GetCurrentPlayback);
+        let playing_id = publish_track_changed(&mut app, audio_item.track_id.to_string(), info);
 
         // Spirc self-advance guard: a queued Spotify track plays via a direct
         // `player.load` (no Spirc context), so Spirc can switch to the next

@@ -92,6 +92,8 @@ pub struct LocalPlayer {
   /// neither clear a newer track nor append behind it. The decode between
   /// them runs outside it.
   stage_transition: Mutex<()>,
+  #[cfg(all(test, feature = "subsonic"))]
+  seek_receiver: Mutex<Option<Box<dyn FnMut(Duration) -> Result<()> + Send>>>,
   #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
   stop_calls: AtomicU64,
 }
@@ -215,7 +217,13 @@ impl PreparedStream {
 }
 
 impl LocalPlayer {
-  #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+  #[cfg(all(
+    test,
+    any(
+      feature = "subsonic",
+      all(feature = "local-files", feature = "internet-radio")
+    )
+  ))]
   pub(crate) fn playing_for_test() -> (Arc<Self>, rodio::mixer::MixerSource) {
     let channels = std::num::NonZeroU16::new(1).unwrap();
     let rate = std::num::NonZeroU32::new(44_100).unwrap();
@@ -226,6 +234,7 @@ impl LocalPlayer {
       _keepalive: keepalive,
       lost: Arc::new(AtomicBool::new(false)),
       device_name: None,
+      #[cfg(all(feature = "local-files", feature = "internet-radio"))]
       seek_probe: Mutex::new(None),
     })));
     player.player().append(rodio::buffer::SamplesBuffer::new(
@@ -264,6 +273,8 @@ impl LocalPlayer {
       reopen: Mutex::new(ReopenState::default()),
       stage_generation: AtomicU64::new(0),
       stage_transition: Mutex::new(()),
+      #[cfg(all(test, feature = "subsonic"))]
+      seek_receiver: Mutex::new(None),
       #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
       stop_calls: AtomicU64::new(0),
     }
@@ -311,7 +322,7 @@ impl LocalPlayer {
     }
   }
 
-  #[cfg(all(test, feature = "internet-radio"))]
+  #[cfg(all(test, any(feature = "internet-radio", feature = "subsonic")))]
   pub(crate) fn without_audio_device() -> Self {
     let (mixer, _) = rodio::mixer::mixer(
       std::num::NonZeroU16::new(1).unwrap(),
@@ -333,6 +344,11 @@ impl LocalPlayer {
   /// supersedes every stage that started before.
   pub(crate) fn begin_stage(&self) -> u64 {
     self.stage_generation.fetch_add(1, Ordering::SeqCst) + 1
+  }
+
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn current_stage(&self) -> u64 {
+    self.stage_generation.load(Ordering::SeqCst)
   }
 
   /// No stage started after `stage`.
@@ -761,6 +777,21 @@ impl LocalPlayer {
     self.player().empty()
   }
 
+  /// Serialize the final origin check and seek with every clear/append pair.
+  /// The caller releases the App lock before the audio-thread wait.
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn seek_if_current(&self, pos: Duration, current: impl FnOnce() -> bool) {
+    let _transition = self.stage_transition.lock().unwrap();
+    if current() {
+      let _ = self.seek(pos);
+    }
+  }
+
+  #[cfg(all(test, feature = "subsonic"))]
+  pub(crate) fn receive_seeks(&self, receive: impl FnMut(Duration) -> Result<()> + Send + 'static) {
+    *self.seek_receiver.lock().unwrap() = Some(Box::new(receive));
+  }
+
   /// Seek to an absolute position within the current source.
   ///
   /// Radio consumes `Seek` as a no-op (nothing to seek within a live stream),
@@ -770,6 +801,10 @@ impl LocalPlayer {
     allow(dead_code)
   )]
   pub fn seek(&self, pos: Duration) -> Result<()> {
+    #[cfg(all(test, feature = "subsonic"))]
+    if let Some(receive) = self.seek_receiver.lock().unwrap().as_mut() {
+      return receive(pos);
+    }
     #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
     {
       let probe = self

@@ -73,6 +73,12 @@ fn seek_to_focused(app: &mut App) {
   if app.lyrics_status() != LyricsStatus::Found || !app.lyrics_synced() {
     return;
   }
+  let Some(track) = app.desired_lyrics_identity.as_ref() else {
+    return;
+  };
+  if !app.accepts_lyrics(track) || app.seek_target().is_none_or(|t| t.origin.item != track.uri) {
+    return;
+  }
   let Some(lyrics) = app.lyrics() else {
     return;
   };
@@ -129,6 +135,7 @@ mod tests {
 
   fn app_with_sample_lyrics() -> App {
     let mut app = App::default_connected().with_playback(playing_context());
+    app.seed_lyrics_identity();
     app.set_lyrics(
       LyricsStatus::Found,
       Some(vec![

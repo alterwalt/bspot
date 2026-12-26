@@ -924,20 +924,56 @@ impl App {
     self.push_navigation_stack(RouteId::AlbumTracks, ActiveBlock::AlbumTracks);
   }
 
+  /// The typed identity for a now-playing library write. TrackChanged can be
+  /// ahead of the poll, even when both items have exactly the same title.
+  pub(crate) fn current_save_uri(&self) -> Option<String> {
+    use crate::infra::network::ids;
+
+    if !self.spotify_connected || self.native_parked_here() {
+      return None;
+    }
+    if let Some((raw, info)) = self.active_native_item() {
+      let prefix = match info.kind {
+        NativeTrackKind::Track => "spotify:track:",
+        NativeTrackKind::Episode => "spotify:episode:",
+      };
+      // A bare id gets its kind from TrackChanged. A URI must agree with it.
+      let id = raw.strip_prefix(prefix).unwrap_or(raw);
+      return ids::is_spotify_base62_id(id).then(|| format!("{prefix}{id}"));
+    }
+    match self.playing_item() {
+      PlayingItem::Spotify(item) => {
+        self.spotify_controls_context()?;
+        // Once the poll takes over, require positive native ID agreement.
+        // Missing identity must not fall through to metadata's title match.
+        if self.playback_owner() == PlaybackOwner::NativeSpotify
+          && native_id_matches(item, self.last_track_id.as_deref()) != Some(true)
+        {
+          return None;
+        }
+        item.id().map(|id| id.uri())
+      }
+      PlayingItem::QueuedSpotify(track) => {
+        // The event parser also accepts bare ids as tracks. Never let that
+        // fallback guess a type for a queue slot with an incomplete URI.
+        let uri = track.uri.as_deref()?;
+        let id = ids::playable_id(uri)?;
+        let typed = id.uri();
+        (!id.id().is_empty() && typed == uri).then_some(typed)
+      }
+      PlayingItem::NotSpotify | PlayingItem::Nothing => None,
+    }
+  }
+
   /// Save or unsave the item playing right now, through the ownership order.
   pub fn toggle_save_current_item(&mut self) {
-    let refused = self.strings().status.app.current_source_cannot_like;
-    let uri = match self.playing_item() {
-      PlayingItem::Spotify(PlayableItem::Track(track)) => Ok(track.id.as_ref().map(|id| id.uri())),
-      PlayingItem::Spotify(PlayableItem::Episode(episode)) => Ok(Some(episode.id.uri())),
-      PlayingItem::Spotify(_) | PlayingItem::Nothing => Ok(None),
-      PlayingItem::QueuedSpotify(track) => track.uri.clone().ok_or(refused).map(Some),
-      PlayingItem::NotSpotify => Err(refused),
-    };
-    match uri {
-      Ok(Some(uri)) => self.dispatch(IoEvent::ToggleSaveTrack(uri)),
-      Ok(None) => {}
-      Err(status) => self.set_status_message(status, 4),
+    if let Some(uri) = self.current_save_uri() {
+      self.dispatch(IoEvent::ToggleSaveTrack(uri));
+    } else if matches!(
+      self.playing_item(),
+      PlayingItem::QueuedSpotify(_) | PlayingItem::NotSpotify
+    ) {
+      self.set_status_message(self.strings().status.app.current_source_cannot_like, 4);
     }
   }
 
@@ -1174,6 +1210,22 @@ mod tests {
         "expected the queue slot's own track to be liked"
       );
       assert!(app.status_message.is_none());
+    }
+
+    #[test]
+    fn playbar_like_queue_requires_a_typed_playable_uri() {
+      for uri in [
+        "0000000000000000000002",
+        "spotify:track:",
+        "spotify:album:other",
+      ] {
+        let (mut app, rx) = app_with_stale_context();
+        app.queue_now = Some(QueueNowPlaying::Spotify {
+          track: queue_track(Some(uri), "Queued"),
+        });
+        app.toggle_save_current_item();
+        assert!(rx.try_recv().is_err(), "dispatched for {uri}");
+      }
     }
 
     #[test]

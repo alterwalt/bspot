@@ -119,7 +119,8 @@ fn searchable_id<'a>(id: &'a str, query: &str) -> &'a str {
 }
 
 pub fn draw_settings(f: &mut Frame<'_>, app: &App) {
-  let [tabs_area, list_area, help_area] = settings_layout(f.area());
+  let [tabs_area, list_area, help_area] =
+    settings_layout(crate::tui::layout::page_body(app, f.area()));
 
   draw_category_tabs(f, app, tabs_area);
   draw_settings_list(f, app, list_area, &app.view.settings_scroll_offset);

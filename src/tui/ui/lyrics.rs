@@ -20,6 +20,9 @@ pub fn draw_lyrics_view(f: &mut Frame<'_>, app: &App) {
 }
 
 pub(crate) fn draw_lyrics(f: &mut Frame<'_>, app: &App, area: Rect) {
+  if !app.player_visible() && !crate::core::plugin_api::lyrics_state_is_current(app) {
+    return;
+  }
   let theme = &app.user_config.theme;
 
   let mut notes: Vec<String> = Vec::new();
@@ -42,10 +45,22 @@ pub(crate) fn draw_lyrics(f: &mut Frame<'_>, app: &App, area: Rect) {
   } else {
     app.strings().screens.lyrics_notes(&notes.join(", "))
   };
-  let block = Block::default()
-    .borders(Borders::ALL)
-    .title(title)
-    .style(Style::default().fg(theme.inactive.into()));
+  let block = if app.player_visible() {
+    let focused = app.view.player.focused() == crate::core::app::Panel::Lyrics;
+    super::player_page::frame(
+      title,
+      if focused {
+        theme.header
+      } else {
+        theme.inactive
+      },
+    )
+  } else {
+    Block::default()
+      .borders(Borders::ALL)
+      .title(title)
+      .style(Style::default().fg(theme.inactive.into()))
+  };
   f.render_widget(block.clone(), area);
 
   let inner_area = block.inner(area);
@@ -99,6 +114,12 @@ pub(crate) fn draw_lyrics(f: &mut Frame<'_>, app: &App, area: Rect) {
         .add_modifier(app.user_config.behavior.emphasis(Modifier::BOLD))
     } else if manual && line_idx == focus_idx {
       Style::default().fg(theme.hovered.into())
+    } else if app.player_visible() && line_idx < active_idx {
+      Style::default()
+        .fg(theme.inactive.into())
+        .add_modifier(Modifier::DIM)
+    } else if app.player_visible() {
+      Style::default().fg(theme.text.into())
     } else {
       Style::default().fg(theme.inactive.into())
     };

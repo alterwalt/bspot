@@ -8,6 +8,9 @@ use cpal::{Device, Stream, StreamConfig};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
+mod alsa;
+
 /// Manages audio capture from system output (loopback)
 pub struct AudioCaptureManager {
   _stream: Stream,
@@ -19,26 +22,8 @@ impl AudioCaptureManager {
   /// Create a new audio capture manager sized for `display_bars`
   /// Returns None if no suitable audio device is found
   pub fn new(display_bars: usize) -> Option<Self> {
-    Self::open(display_bars, true)
-  }
-
-  /// Like `new`, but on Linux it never falls back to the default input, which
-  /// can be a microphone.
-  pub fn new_monitor_only(display_bars: usize) -> Option<Self> {
-    Self::open(display_bars, false)
-  }
-
-  fn open(display_bars: usize, allow_default_input: bool) -> Option<Self> {
     let host = cpal::default_host();
-
-    // Try to find a loopback/monitor device
-    let device = Self::find_loopback_device(&host, allow_default_input)?;
-
-    // Device name is now stored internally for debugging if needed
-    let _device_name = device
-      .description()
-      .ok()
-      .map(|description| description.name().to_string());
+    let device = Self::find_loopback_device(&host)?;
 
     // Get a compatible config that won't interfere with playback
     let config = Self::get_compatible_config(&device)?;
@@ -84,10 +69,7 @@ impl AudioCaptureManager {
     self.active.load(Ordering::Relaxed)
   }
 
-  /// Find a suitable loopback/monitor device
-  /// Prefers: default output monitor > bluetooth > speakers > HDMI
-  #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-  fn find_loopback_device(host: &cpal::Host, allow_default_input: bool) -> Option<Device> {
+  fn find_loopback_device(host: &cpal::Host) -> Option<Device> {
     #[cfg(target_os = "windows")]
     {
       // On Windows, WASAPI supports loopback on output devices
@@ -96,57 +78,25 @@ impl AudioCaptureManager {
 
     #[cfg(target_os = "linux")]
     {
-      // On Linux with PipeWire/PulseAudio, look for a monitor or ALSA loopback device
-      // Priority: bluetooth first, then speakers, then anything else
-      if let Ok(devices) = host.input_devices() {
-        let mut monitors: Vec<Device> = Vec::new();
-
-        // Scan available input devices
-
-        for device in devices {
-          if let Ok(description) = device.description() {
-            let name_lower = description.name().to_lowercase();
-            if name_lower.contains("monitor") || name_lower.contains("loopback") {
-              monitors.push(device);
-            }
+      // CPAL's ALSA devices() uses hints and control metadata, not PCM
+      // opens. Keep the very same Device: default_input_config opens and
+      // caches a PCM handle that build_input_stream then takes.
+      let devices = host.devices().ok()?;
+      let routes = alsa::Routes::load()?;
+      let monitor = devices
+        .filter_map(|device| {
+          let desc = device.description().ok()?;
+          if !desc.supports_input() {
+            return None;
           }
-        }
-
-        // If no monitors found, will fall through to default input device
-
-        // Sort by priority: bluetooth first, then speakers, then anything else
-        monitors.sort_by_key(|d| {
-          let name_lower = d
-            .description()
-            .map(|description| description.name().to_lowercase())
-            .unwrap_or_default();
-          if name_lower.contains("bluez") || name_lower.contains("bluetooth") {
-            return 0; // Highest priority - likely the active wireless device
-          }
-          if name_lower.contains("speaker") || name_lower.contains("analog") {
-            return 1; // Second priority - built-in speakers
-          }
-          if name_lower.contains("hdmi") {
-            return 3; // Low priority - usually not used for music
-          }
-          2 // Default priority
-        });
-
-        if let Some(device) = monitors.into_iter().next() {
-          return Some(device);
-        }
+          let priority = routes.priority(desc.driver()?)?;
+          Some((priority, device))
+        })
+        .min_by_key(|(priority, _)| *priority);
+      if monitor.is_none() {
+        log::info!("[audio-viz] no verified ALSA sink monitor or loopback; capture disabled");
       }
-
-      // Fallback: try default input device - on PipeWire systems this might
-      // route correctly, but may be the microphone on pure ALSA systems.
-      // User can disable audio-viz feature if this causes issues.
-      if allow_default_input {
-        if let Some(device) = host.default_input_device() {
-          return Some(device);
-        }
-      }
-
-      None
+      monitor.map(|(_, device)| device)
     }
 
     #[cfg(target_os = "macos")]
@@ -224,5 +174,97 @@ impl AudioCaptureManager {
 impl Drop for AudioCaptureManager {
   fn drop(&mut self) {
     self.active.store(false, Ordering::Relaxed);
+  }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn linux_visualizer_never_selects_the_default_input() {
+    // Inspect ALSA device metadata only. Never ask for a format or open a stream.
+    let host = cpal::default_host();
+    let selected = AudioCaptureManager::find_loopback_device(&host);
+    if let Some(device) = selected {
+      assert_ne!(device.description().unwrap().driver(), Some("default"));
+    }
+  }
+
+  #[test]
+  fn only_explicit_monitors_and_loopbacks_are_candidates() {
+    let routes = alsa::Routes::fixture(
+      cr#"
+        pcm.default { type null hint.description "Headset microphone" }
+        pcm.usbwebcam { type null hint.description "USB Monitor" }
+        pcm.loopback { type null hint.description "Mic (Loopback disabled)" }
+        pcm.sink { type pulse hint.description "Monitor of Bluetooth" }
+        pcm.alias { type pulse device "speakers.monitor" }
+        pcm.unsafe { type pulse device "@DEFAULT_MONITOR@" fallback "default" }
+        pcm.override { type pulse device "@DEFAULT_MONITOR@" source "mic" }
+        pcm.desk { type pulse device "@DEFAULT_MONITOR@" hint.description "Desk" }
+      "#,
+      "",
+    );
+    for pcm in [
+      "default",
+      "sysdefault:CARD=PCH",
+      "pipewire",
+      "pulse",
+      "bluez_input.headset",
+      "hw:1",
+      "hw:2",
+      "usbwebcam",
+      "alsa_input.usb-Headset",
+      "hw:CARD=Mic,DEV=0",
+      "speakers.monitor",
+      "loopback",
+      "hw:CARD=Loopback,DEV=1",
+      "sink",
+      "alias",
+      "unsafe",
+      "override",
+    ] {
+      assert_eq!(routes.priority(pcm), None, "{pcm}");
+    }
+    assert_eq!(routes.priority("desk"), Some(0));
+    let replaced = alsa::Routes::fixture(
+      cr#"
+        pcm_type.pulse { lib "other.so" open "other_open" }
+        pcm.desk { type pulse device "@DEFAULT_MONITOR@" }
+      "#,
+      "",
+    );
+    assert_eq!(replaced.priority("desk"), None);
+  }
+
+  #[test]
+  fn loopback_needs_the_kernel_driver_and_the_matching_pcm_route() {
+    let config = cr#"
+      pcm.hw {
+        @args [ CARD DEV ]
+        @args.CARD { type string }
+        @args.DEV { type integer }
+        type hw card $CARD device $DEV
+      }
+      pcm.plughw {
+        @args [ CARD DEV ]
+        @args.CARD { type string }
+        @args.DEV { type integer }
+        type plug slave.pcm { type hw card $CARD device $DEV }
+      }
+    "#;
+    let modules = " 0 snd_usb_audio\n 7 snd_aloop\n";
+    let routes = alsa::Routes::fixture(config, modules);
+    let hw = "hw:CARD=7,DEV=1";
+    assert_eq!(routes.priority(hw), Some(2));
+    assert_eq!(routes.priority("plughw:CARD=7,DEV=1"), Some(1));
+    assert_eq!(routes.priority("hw:CARD=0,DEV=1"), None);
+    assert_eq!(alsa::Routes::fixture(config, "").priority(hw), None);
+    let redirected =
+      std::ffi::CString::new(config.to_str().unwrap().replace("$CARD", "\"0\"")).unwrap();
+    let routes = alsa::Routes::fixture(&redirected, modules);
+    assert_eq!(routes.priority(hw), None);
+    assert_eq!(routes.priority("plughw:CARD=7,DEV=1"), None);
   }
 }

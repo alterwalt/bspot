@@ -872,20 +872,7 @@ pub fn search_results_snapshot(app: &App) -> SearchResults {
 /// published lyrics state for, keyed on the tracking snapshot, so comparing it
 /// against the same snapshot detects exactly that window.
 pub fn lyrics_state_is_current(app: &App) -> bool {
-  use crate::infra::media_metadata::{tracking_playback_snapshot, PlaybackItemKind};
-  match tracking_playback_snapshot(app) {
-    // Nothing playing: the detector clears the identity.
-    None => app.desired_lyrics_identity.is_none(),
-    Some(snapshot) => match snapshot.item_kind {
-      PlaybackItemKind::Track => {
-        app.desired_lyrics_identity
-          == Some((snapshot.metadata.title.clone(), snapshot.primary_artist()))
-      }
-      // Episodes get no lookup at all; the detector clears the identity and
-      // publishes `NotFound` for them.
-      PlaybackItemKind::Episode => app.desired_lyrics_identity.is_none(),
-    },
-  }
+  app.desired_lyrics_identity == app.current_lyrics_identity()
 }
 
 /// Lyrics for the current track, with the fetch status spelled out.

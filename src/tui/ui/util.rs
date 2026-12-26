@@ -3,7 +3,7 @@ use crate::core::user_config::Theme;
 use crate::tui::theme::{EmphasisExt, ThemeExt};
 use ratatui::{
   layout::Rect,
-  style::{Modifier, Style},
+  style::{Modifier, Style, Styled},
   text::{Line, Span},
   widgets::{Block, BorderType, Borders, List, ListItem, ListState},
   Frame,
@@ -80,6 +80,32 @@ pub fn draw_selectable_list<S>(
 ) where
   S: std::convert::AsRef<str>,
 {
+  draw_selectable_items(
+    f,
+    app,
+    layout_chunk,
+    title,
+    items
+      .iter()
+      .map(|i| ListItem::new(Span::raw(i.as_ref())))
+      .collect(),
+    highlight_state,
+    selected_index,
+    scroll_offset,
+  );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_selectable_items(
+  f: &mut Frame<'_>,
+  app: &App,
+  layout_chunk: Rect,
+  title: &str,
+  items: Vec<ListItem<'_>>,
+  highlight_state: (bool, bool),
+  selected_index: Option<usize>,
+  scroll_offset: &Cell<usize>,
+) {
   let mut state = ListState::default();
 
   let visible_rows = layout_chunk.height.saturating_sub(2) as usize; // inner area without borders
@@ -89,10 +115,11 @@ pub fn draw_selectable_list<S>(
   *state.offset_mut() = offset;
   state.select(selected_index);
 
-  let lst_items: Vec<ListItem> = items
-    .iter()
-    .map(|i| ListItem::new(Span::raw(i.as_ref())))
-    .collect();
+  // Ratatui paints selection last. Retain the row's playback/queue color.
+  let selected_style = selected_index
+    .and_then(|i| items.get(i))
+    .map(Styled::style)
+    .unwrap_or_default();
 
   let block = Block::default()
     .borders(Borders::ALL)
@@ -103,11 +130,12 @@ pub fn draw_selectable_list<S>(
     ))
     .border_style(get_color(highlight_state, app.user_config.theme));
 
-  let list = List::new(lst_items)
+  let list = List::new(items)
     .block(block)
     .style(app.user_config.theme.base_style())
     .highlight_style(
       get_color(highlight_state, app.user_config.theme)
+        .patch(selected_style)
         .add_modifier(Modifier::REVERSED | app.user_config.behavior.emphasis(Modifier::BOLD)),
     )
     .highlight_symbol(

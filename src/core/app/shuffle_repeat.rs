@@ -181,6 +181,9 @@ impl App {
       return;
     }
 
+    if !self.spotify_allows(rspotify::model::DisallowKey::TogglingShuffle) {
+      return;
+    }
     if let Some(shuffle_state) = self
       .current_playback_context
       .as_ref()
@@ -245,6 +248,9 @@ impl App {
       return;
     }
 
+    if !self.spotify_allows_repeat_cycle() {
+      return;
+    }
     if let Some(current_repeat_state) = self
       .current_playback_context
       .as_ref()

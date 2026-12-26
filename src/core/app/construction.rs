@@ -108,13 +108,18 @@ impl Default for App {
       song_progress_ms: 0,
       last_tick_at: Instant::now(),
       seek_ms: None,
+      pending_seek_origin: None,
+      seek_generation: 0,
       #[cfg(feature = "streaming")]
       last_native_seek: None,
       #[cfg(feature = "streaming")]
       pending_native_seek: None,
+      #[cfg(all(test, feature = "streaming"))]
+      native_seek_recorder: None,
       last_api_seek: None,
       pending_api_seek: None,
       last_source_seek: None,
+      last_source_target: None,
       pending_source_seek: None,
       track_table: Default::default(),
       episode_table_context: EpisodeTableContext::Full,

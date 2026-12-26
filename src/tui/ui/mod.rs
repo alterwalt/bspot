@@ -16,6 +16,7 @@ pub mod milkdrop;
 pub mod now_playing;
 pub mod panes;
 pub mod player;
+pub(crate) mod player_page;
 pub mod playlist_sync;
 pub mod plugin_screen;
 pub mod popups;
@@ -108,6 +109,7 @@ fn draw_route_content(f: &mut Frame<'_>, app: &App, content_area: Rect) {
     RouteId::PodcastEpisodes => {
       draw_show_episodes(f, app, content_area);
     }
+    RouteId::Home if app.view.player.started => player_page::library(f, app, content_area),
     RouteId::Home => {
       draw_home(f, app, content_area);
     }

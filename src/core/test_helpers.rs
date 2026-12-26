@@ -242,6 +242,196 @@ pub fn play_elsewhere_with_queue(app: &mut App, queue: Vec<crate::core::plugin_a
   });
 }
 
+/// Assert the command the frontend actually sent, not just its optimistic display.
+#[cfg(feature = "tui")]
+#[derive(Debug, PartialEq)]
+pub enum Transport {
+  PlaylistAdd(String, String),
+  Start(Option<String>, Option<Vec<String>>, Option<usize>),
+  Enqueue(String),
+  Next,
+  Queue,
+  Pause,
+  Resume,
+  Shuffle(bool),
+  Repeat(rspotify::model::RepeatState),
+  ConnectSeek(u32),
+  Seek(u32),
+  Previous,
+  ForcePrevious,
+}
+
+#[cfg(feature = "tui")]
+pub fn lyric_request(
+  app: &mut App,
+  rx: &std::sync::mpsc::Receiver<crate::infra::network::IoEvent>,
+  id: &str,
+) -> crate::core::app::LyricsIdentity {
+  let identity = app.current_lyrics_identity();
+  crate::core::driver::sync_lyrics(app, identity);
+  let Ok(crate::infra::network::IoEvent::GetLyrics(request, spotify_id)) = rx.try_recv() else {
+    panic!("missing lyrics request");
+  };
+  assert_eq!(spotify_id.as_deref(), Some(id));
+  request
+}
+
+#[cfg(feature = "tui")]
+pub fn assert_lyric_seek(
+  app: &App,
+  rx: &std::sync::mpsc::Receiver<crate::infra::network::IoEvent>,
+  uri: &str,
+  expected_ms: u32,
+) {
+  let Ok(crate::infra::network::IoEvent::ConnectSeek(ms, generation)) = rx.try_recv() else {
+    panic!("missing Connect seek");
+  };
+  assert_eq!(ms, expected_ms);
+  assert_eq!(
+    app.connect_seek_origin(generation).unwrap().item.as_deref(),
+    Some(uri)
+  );
+  assert!(rx.try_recv().is_err());
+}
+
+#[cfg(feature = "tui")]
+pub fn take_transport(rx: &std::sync::mpsc::Receiver<crate::infra::network::IoEvent>) -> Transport {
+  use crate::infra::network::IoEvent;
+  match rx.try_recv().expect("transport command") {
+    IoEvent::AddTrackToPlaylist(list, track) => Transport::PlaylistAdd(list, track),
+    IoEvent::GetQueue => Transport::Queue,
+    IoEvent::AddItemToQueue(uri) => Transport::Enqueue(uri),
+    IoEvent::NextTrack => Transport::Next,
+    IoEvent::PausePlayback => Transport::Pause,
+    IoEvent::StartPlayback(None, None, None) => Transport::Resume,
+    IoEvent::StartPlayback(context, uris, offset) => Transport::Start(context, uris, offset),
+    IoEvent::Shuffle(on) => Transport::Shuffle(on),
+    IoEvent::Repeat(mode) => Transport::Repeat(mode),
+    IoEvent::ConnectSeek(ms, _) => Transport::ConnectSeek(ms),
+    #[cfg(feature = "audio-decode-queue")]
+    IoEvent::DecodedSeek(ms, _) => Transport::Seek(ms),
+    IoEvent::Seek(ms) => Transport::Seek(ms),
+    IoEvent::PreviousTrack => Transport::Previous,
+    IoEvent::ForcePreviousTrack => Transport::ForcePrevious,
+    _ => panic!("unexpected transport command"),
+  }
+}
+
+/// Playback fixtures and the outgoing event boundary for now-playing Like.
+#[cfg(all(feature = "tui", feature = "streaming"))]
+pub mod like_playback {
+  use super::{playing_with_art, App};
+  use crate::core::app::NativeTrackInfo;
+  use crate::core::input::Key;
+  use crate::core::user_config::UserConfig;
+  use crate::infra::network::{playback::PlaybackNetwork, requests::fake, IoEvent, Network};
+  use rspotify::model::{CurrentPlaybackContext, CurrentlyPlayingType, EpisodeId, PlayableItem};
+  use std::sync::{mpsc, Arc};
+
+  pub const SONG: &str = "0000000000000000000002";
+  pub const EPISODE_URI: &str = "spotify:episode:0123456789012345678901";
+  pub type Events = mpsc::Receiver<IoEvent>;
+
+  pub fn fixture() -> (App, Events) {
+    let (tx, rx) = mpsc::channel();
+    let mut config = UserConfig::new();
+    config
+      .behavior
+      .playbar_control_labels
+      .insert("like".into(), "@".into());
+    (App::new(tx, config, Some(std::time::SystemTime::now())), rx)
+  }
+
+  async fn poll(app: App, context: CurrentPlaybackContext) -> App {
+    let shared = Arc::new(tokio::sync::Mutex::new(app));
+    let value = serde_json::to_value(context).unwrap();
+    let (tx, seen) = mpsc::channel();
+    let _fake = fake::use_scripted_spotify(move |method, path| {
+      assert_eq!((method.as_str(), path), ("GET", "me/player"));
+      tx.send(()).unwrap();
+      Ok(value.clone())
+    });
+    Network::new(None, &shared)
+      .get_current_playback()
+      .await
+      .unwrap();
+    assert_eq!(seen.try_iter().count(), 1, "poll must have been consumed");
+    Arc::try_unwrap(shared).ok().unwrap().into_inner()
+  }
+
+  pub async fn stale_song(saved: bool) -> (App, Events) {
+    let (mut app, rx) = fixture();
+    let mut song = playing_with_art(SONG, "");
+    song.device.id = Some("native".into());
+    let Some(PlayableItem::Track(track)) = &mut song.item else {
+      unreachable!()
+    };
+    track.name = "Native episode".into();
+    app.accept_playback_poll(song.clone());
+    if saved {
+      app.liked_song_ids_set_mut().insert(SONG.into());
+    }
+    let _native = app.record_native_seeks();
+    app.is_streaming_active = true;
+    app.native_device_id = Some("native".into());
+    crate::infra::player::deliver_native_episode(&mut app);
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+    let app = poll(app, song).await;
+    assert_eq!(app.cached_playback_item_id().as_deref(), Some(SONG));
+    assert!(rx.try_recv().is_err());
+    (app, rx)
+  }
+
+  pub async fn confirmed_song(key: Key) -> (App, Events) {
+    let (mut app, rx) = fixture();
+    let song = playing_with_art(SONG, "");
+    app.accept_playback_poll(song.clone());
+    let mut app = poll(app, song).await;
+    assert!(
+      matches!(rx.try_recv(), Ok(IoEvent::CurrentUserSavedTracksContains(ids)) if ids == [SONG])
+    );
+    app.user_config.keys.like_track = key;
+    (app, rx)
+  }
+
+  pub async fn confirmed_episode(key: Key) -> (App, Events) {
+    let (app, rx) = stale_song(false).await;
+    let mut ctx = playing_with_art(SONG, "");
+    ctx.device.id = Some("native".into());
+    let mut episode = crate::infra::media_metadata::tests::episode();
+    episode.id = EpisodeId::from_uri(EPISODE_URI).unwrap();
+    episode.name = "Native episode".into();
+    episode.duration = chrono::Duration::hours(2);
+    ctx.item = Some(PlayableItem::Episode(episode));
+    ctx.currently_playing_type = CurrentlyPlayingType::Episode;
+    let mut app = poll(app, ctx).await;
+    assert!(app.native_track_info.is_none(), "poll must have caught up");
+    app.user_config.keys.like_track = key;
+    (app, rx)
+  }
+
+  /// Vary the native reports without updating the cached poll or repainting.
+  pub fn native_report(
+    app: &mut App,
+    id: Option<&str>,
+    info: Option<NativeTrackInfo>,
+    active: bool,
+  ) {
+    app.last_track_id = id.map(str::to_owned);
+    app.native_track_info = info;
+    app.is_streaming_active = active;
+  }
+
+  pub fn toggles(rx: &Events) -> Vec<String> {
+    rx.try_iter()
+      .map(|event| match event {
+        IoEvent::ToggleSaveTrack(uri) => uri,
+        _ => panic!("unexpected event from Like"),
+      })
+      .collect()
+  }
+}
+
 /// A Spotify track playing on another device, its album art at `image_url`.
 pub fn playing_with_art(id: &str, image_url: &str) -> rspotify::model::CurrentPlaybackContext {
   use rspotify::model::{

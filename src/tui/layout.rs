@@ -130,7 +130,8 @@ pub fn compute_pane_layout_for(app: &App, tree: &PaneNode) -> Option<PaneLayout>
     return None;
   }
   let margin = main_layout_margin(app);
-  let mut root = Rect::new(0, 0, app.view.size.width, app.view.size.height).inner(Margin {
+  let screen = Rect::new(0, 0, app.view.size.width, app.view.size.height);
+  let mut root = page_body(app, screen).inner(Margin {
     horizontal: margin,
     vertical: margin,
   });
@@ -217,7 +218,10 @@ fn main_root(app: &App) -> Option<MainRoot> {
         .map(|(bar, playbar)| MainRoot::Hidden { bar, playbar }),
     },
     None => Some(MainRoot::Full(
-      Rect::new(0, 0, app.view.size.width, app.view.size.height),
+      page_body(
+        app,
+        Rect::new(0, 0, app.view.size.width, app.view.size.height),
+      ),
       main_layout_margin(app),
     )),
   }
@@ -231,6 +235,9 @@ pub fn pane_area(app: &App, pane: Pane) -> Option<Rect> {
 /// Whether the current route draws the main layout and with it the panes; keep in step with
 /// the draw match in `runner::draw_frame`.
 pub fn route_draws_main_layout(app: &App) -> bool {
+  if app.player_visible() {
+    return false;
+  }
   match app.get_current_route().active_block {
     ActiveBlock::HelpMenu
     | ActiveBlock::Queue
@@ -258,6 +265,9 @@ pub fn visible_pane_area(app: &App, pane: Pane) -> Option<Rect> {
 
 /// Whether the panes are on screen and can take keys: no full-screen view or modal covers them.
 pub fn main_layout_has_keys(app: &App) -> bool {
+  if app.player_visible() {
+    return false;
+  }
   !matches!(
     app.get_current_route().active_block,
     ActiveBlock::HelpMenu
@@ -348,6 +358,77 @@ pub fn neighbor_pane(layout: &PaneLayout, from: Pane, direction: Arrow) -> Optio
     })
     .min_by_key(|(distance, shared, _)| (*distance, *shared))
     .map(|(_, _, pane)| pane)
+}
+
+pub(crate) fn page_body(app: &App, mut area: Rect) -> Rect {
+  if crate::tui::ui::player_page::strip_visible(app) && area.height > 0 {
+    area.y += 1;
+    area.height -= 1;
+  }
+  area
+}
+
+#[derive(Default)]
+pub(crate) struct PlayerAreas {
+  pub bar: Rect,
+  pub queue: Rect,
+  pub lyrics: Rect,
+  pub spectrum: Rect,
+}
+
+pub(crate) fn player_areas(app: &App) -> PlayerAreas {
+  use crate::core::app::Panel;
+  let mut a = PlayerAreas::default();
+  if !app.player_visible() {
+    return a;
+  }
+  let size = app.view.size;
+  let body = page_body(app, Rect::new(0, 0, size.width, size.height));
+  if let Some(panel) = app.view.player.full {
+    match panel {
+      Panel::Queue => a.queue = body,
+      Panel::Lyrics => a.lyrics = body,
+      Panel::Spectrum => a.spectrum = body,
+      Panel::Art => {}
+    }
+    return a;
+  }
+  let h = body.height;
+  let top = match app.runtime_state.playbar_height_rows {
+    0 => 0,
+    1 => 1.min(h),
+    _ => match h {
+      31.. => 10,
+      20.. => 8,
+      11.. => 7,
+      _ => h.min(4),
+    },
+  };
+  a.bar = Rect::new(0, body.y, size.width, top);
+  let queue = app.inline_panel(Panel::Queue);
+  let lyrics = app.inline_panel(Panel::Lyrics);
+  let bottom = if app.inline_panel(Panel::Spectrum) && size.width >= 36 && h >= 20 {
+    if queue || lyrics {
+      (h / 5).clamp(4, 9)
+    } else {
+      h - top
+    }
+  } else {
+    0
+  };
+  a.spectrum = Rect::new(0, body.bottom() - bottom, size.width, bottom);
+  let middle = Rect::new(0, a.bar.bottom(), size.width, h - top - bottom);
+  if queue && lyrics && size.width >= 90 {
+    [a.queue, a.lyrics] = middle.layout(&Layout::horizontal([
+      Constraint::Percentage(60),
+      Constraint::Fill(1),
+    ]));
+  } else if lyrics && (!queue || app.view.player.focus == Panel::Lyrics) {
+    a.lyrics = middle;
+  } else if queue {
+    a.queue = middle;
+  }
+  a
 }
 
 pub fn compute_main_layout(app: &App) -> Option<MainLayoutAreas> {

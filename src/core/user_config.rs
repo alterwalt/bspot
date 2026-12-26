@@ -522,6 +522,7 @@ fn parse_key(key: String) -> Result<Key> {
     "space" => Ok(Key::Char(' ')),
     "enter" => Ok(Key::Enter),
     "tab" => Ok(Key::Tab),
+    "shift-tab" => Ok(Key::BackTab),
     "home" => Ok(Key::Home),
     "end" => Ok(Key::End),
     "ins" | "insert" => Ok(Key::Ins),
@@ -586,6 +587,7 @@ pub fn key_to_config_string(key: &Key) -> String {
     Key::Home => "home".to_string(),
     Key::End => "end".to_string(),
     Key::Tab => "tab".to_string(),
+    Key::BackTab => "shift-tab".to_string(),
     Key::Ins => "ins".to_string(),
     Key::F0 => "f0".to_string(),
     Key::F1 => "f1".to_string(),
@@ -638,6 +640,20 @@ pub struct UserConfigPaths {
 
 #[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeyBindingsString {
+  page_player: Option<String>,
+  page_library: Option<String>,
+  page_search: Option<String>,
+  page_settings: Option<String>,
+  player_art: Option<String>,
+  player_queue: Option<String>,
+  player_visualizer: Option<String>,
+  player_lyrics: Option<String>,
+  player_art_full: Option<String>,
+  player_queue_full: Option<String>,
+  player_visualizer_full: Option<String>,
+  player_lyrics_full: Option<String>,
+  list_first: Option<String>,
+  list_last: Option<String>,
   back: Option<String>,
   move_up: Option<String>,
   move_down: Option<String>,
@@ -711,6 +727,20 @@ pub struct KeyBindingsString {
 
 #[derive(Clone, PartialEq)]
 pub struct KeyBindings {
+  pub page_player: Key,
+  pub page_library: Key,
+  pub page_search: Key,
+  pub page_settings: Key,
+  pub player_art: Key,
+  pub player_queue: Key,
+  pub player_visualizer: Key,
+  pub player_lyrics: Key,
+  pub player_art_full: Key,
+  pub player_queue_full: Key,
+  pub player_visualizer_full: Key,
+  pub player_lyrics_full: Key,
+  pub list_first: Key,
+  pub list_last: Key,
   pub back: Key,
   pub move_up: Key,
   pub move_down: Key,
@@ -1417,6 +1447,20 @@ impl UserConfig {
       #[cfg(feature = "cover-art")]
       cover_art_dither_color: None,
       keys: KeyBindings {
+        page_player: Key::Char('1'),
+        page_library: Key::Char('2'),
+        page_search: Key::Char('3'),
+        page_settings: Key::Char('4'),
+        player_art: Key::Char('a'),
+        player_queue: Key::Char('u'),
+        player_visualizer: Key::Char('v'),
+        player_lyrics: Key::Char('y'),
+        player_art_full: Key::Char('A'),
+        player_queue_full: Key::Char('U'),
+        player_visualizer_full: Key::Char('V'),
+        player_lyrics_full: Key::Char('Y'),
+        list_first: Key::Char('g'),
+        list_last: Key::Char('G'),
         back: Key::Char('q'),
         move_up: Key::Char('k'),
         move_down: Key::Char('j'),
@@ -1671,6 +1715,20 @@ impl UserConfig {
       };
     }
 
+    to_keys!(page_player);
+    to_keys!(page_library);
+    to_keys!(page_search);
+    to_keys!(page_settings);
+    to_keys!(player_art);
+    to_keys!(player_queue);
+    to_keys!(player_visualizer);
+    to_keys!(player_lyrics);
+    to_keys!(player_art_full);
+    to_keys!(player_queue_full);
+    to_keys!(player_visualizer_full);
+    to_keys!(player_lyrics_full);
+    to_keys!(list_first);
+    to_keys!(list_last);
     to_keys!(back);
     to_keys!(move_up);
     to_keys!(move_down);
@@ -2518,6 +2576,118 @@ impl UserConfig {
 
   fn named_action_keys(&self) -> Vec<Key> {
     let k = &self.keys;
+    let mut keys = self.legacy_action_keys();
+    keys.extend([
+      k.page_player,
+      k.page_library,
+      k.page_search,
+      k.page_settings,
+      k.player_art,
+      k.player_queue,
+      k.player_visualizer,
+      k.player_lyrics,
+      k.player_art_full,
+      k.player_queue_full,
+      k.player_visualizer_full,
+      k.player_lyrics_full,
+      k.list_first,
+      k.list_last,
+    ]);
+    keys
+  }
+
+  /// Older bindings (including plugins) win over a newly introduced default.
+  /// Resolve once, so help, labels and dispatch see the same effective key.
+  #[cfg(feature = "tui")]
+  pub(crate) fn resolve_page_bindings(&mut self) -> Option<String> {
+    let mut taken = self.legacy_action_keys();
+    taken.extend(self.plugin_command_keys.keys().copied());
+    let k = &mut self.keys;
+    // Player aliases can yield to a command. Escape, reserved keys and
+    // another configured action cannot. Resolve before painting any hints.
+    let requested = k.toggle_playback;
+    let mut warning = None;
+    if requested == Key::Esc
+      || check_reserved_keys(requested).is_err()
+      || taken.iter().filter(|&&key| key == requested).count() > 1
+    {
+      let fallback = std::iter::once(Key::Char(' '))
+        .chain(('a'..='z').map(Key::Alt))
+        .find(|key| !taken.contains(key))
+        .or_else(|| Self::reconnect_fallback_key(&taken))
+        .unwrap_or(Key::Unknown);
+      k.toggle_playback = fallback;
+      taken.push(fallback);
+      warning = Some(format!(
+        "Play/pause: {requested} unavailable; using {fallback}"
+      ));
+    }
+    taken.extend([Key::Tab, Key::BackTab, Key::Esc, Key::Char('w')]);
+    // These three defaults have different meanings outside Player. Remove
+    // only their own occurrence, not another action rebound to that key.
+    for (key, default) in [
+      (k.jump_to_album, 'a'),
+      (k.jump_to_artist_album, 'A'),
+      (k.audio_analysis, 'v'),
+    ] {
+      if key == Key::Char(default) {
+        if let Some(i) = taken.iter().position(|&other| other == key) {
+          taken.swap_remove(i);
+        }
+      }
+    }
+    let mut bindings = [
+      (&mut k.page_player, '1'),
+      (&mut k.page_library, '2'),
+      (&mut k.page_search, '3'),
+      (&mut k.page_settings, '4'),
+      (&mut k.player_art, 'a'),
+      (&mut k.player_queue, 'u'),
+      (&mut k.player_visualizer, 'v'),
+      (&mut k.player_lyrics, 'y'),
+      (&mut k.player_art_full, 'A'),
+      (&mut k.player_queue_full, 'U'),
+      (&mut k.player_visualizer_full, 'V'),
+      (&mut k.player_lyrics_full, 'Y'),
+      (&mut k.list_first, 'g'),
+      (&mut k.list_last, 'G'),
+    ];
+    bindings.sort_by_key(|(key, default)| **key == Key::Char(*default));
+    // G now means end-of-list. Keep the old, detachable cover screen too.
+    if k.cover_art_view == Key::Char('G')
+      && bindings.iter().any(|(key, _)| **key == k.cover_art_view)
+    {
+      taken.swap_remove(
+        taken
+          .iter()
+          .position(|key| *key == k.cover_art_view)
+          .unwrap(),
+      );
+      k.cover_art_view = std::iter::once('g')
+        .chain('a'..='z')
+        .map(Key::Alt)
+        .find(|alt| !taken.contains(alt) && !bindings.iter().any(|(key, _)| **key == *alt))
+        .unwrap_or(Key::Char('G'));
+      taken.push(k.cover_art_view);
+    }
+    for (key, default) in bindings {
+      if taken.contains(key) {
+        let fallback = std::iter::once(default)
+          .chain('a'..='z')
+          .chain('A'..='Z')
+          .map(Key::Alt)
+          .find(|alt| !taken.contains(alt))
+          .unwrap_or(Key::Unknown);
+        log::warn!("Player shortcut {key} already in use; using {fallback}");
+        *key = fallback;
+      }
+      taken.push(*key);
+    }
+    warning
+  }
+
+  fn legacy_action_keys(&self) -> Vec<Key> {
+    let k = &self.keys;
     vec![
       k.back,
       k.move_up,
@@ -2591,7 +2761,7 @@ impl UserConfig {
   }
 
   pub fn load_plugin_commands(&mut self, entries: HashMap<String, String>) {
-    let mut named_keys = self.named_action_keys();
+    let mut named_keys = self.legacy_action_keys();
     let mut result: HashMap<Key, String> = HashMap::new();
     for (cmd_name, key_str) in entries {
       let key = match parse_key(key_str.clone()) {
@@ -2923,6 +3093,20 @@ impl UserConfig {
     // Helper to build keybindings config from current values
     let build_keybindings = || KeyBindingsString {
       back: Some(key_to_config_string(self.keys.back)),
+      page_player: Some(key_to_config_string(self.keys.page_player)),
+      page_library: Some(key_to_config_string(self.keys.page_library)),
+      page_search: Some(key_to_config_string(self.keys.page_search)),
+      page_settings: Some(key_to_config_string(self.keys.page_settings)),
+      player_art: Some(key_to_config_string(self.keys.player_art)),
+      player_queue: Some(key_to_config_string(self.keys.player_queue)),
+      player_visualizer: Some(key_to_config_string(self.keys.player_visualizer)),
+      player_lyrics: Some(key_to_config_string(self.keys.player_lyrics)),
+      player_art_full: Some(key_to_config_string(self.keys.player_art_full)),
+      player_queue_full: Some(key_to_config_string(self.keys.player_queue_full)),
+      player_visualizer_full: Some(key_to_config_string(self.keys.player_visualizer_full)),
+      player_lyrics_full: Some(key_to_config_string(self.keys.player_lyrics_full)),
+      list_first: Some(key_to_config_string(self.keys.list_first)),
+      list_last: Some(key_to_config_string(self.keys.list_last)),
       move_up: Some(key_to_config_string(self.keys.move_up)),
       move_down: Some(key_to_config_string(self.keys.move_down)),
       move_left: Some(key_to_config_string(self.keys.move_left)),

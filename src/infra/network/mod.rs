@@ -16,7 +16,7 @@ pub mod utils;
 
 #[cfg(test)]
 use crate::core::app::SPOTIFY_NOT_CONNECTED_STATUS;
-use crate::core::app::{App, PlaybackOwner};
+use crate::core::app::{App, LyricsIdentity, PlaybackOwner};
 use crate::core::auth::{SpotifyLogin, LOGIN_TIMEOUT};
 use crate::core::plugin_api::{ShowInfo, TrackInfo};
 use crate::core::source::Source;
@@ -76,6 +76,8 @@ pub enum IoEvent {
   ReplayPublishedSpotifyQueueSlot,
   UpdateSearchLimits(u32, u32),
   Seek(u32),
+  /// An item-bound seek (milliseconds, generation). Never reroute to a new sink.
+  ConnectSeek(u32, u64),
   NextTrack,
   PreviousTrack,
   ForcePreviousTrack,
@@ -161,6 +163,10 @@ pub enum IoEvent {
   /// dispatched by the runner tick under a decoded source feature.
   #[cfg_attr(not(feature = "audio-decode-queue"), allow(dead_code))]
   ReplayCurrentTrack,
+  /// Item-bound decoded seek (position, generation). Consumed only by the
+  /// pump, including when its player is gone. Never a Spotify fallback.
+  #[cfg(feature = "audio-decode-queue")]
+  DecodedSeek(u32, u64),
   /// Pump-only envelope for an automatic transport from a decoded player.
   /// The pump checks the player identity before routing the nested event.
   #[cfg(feature = "audio-decode-queue")]
@@ -196,8 +202,8 @@ pub enum IoEvent {
   IncrementGlobalSongCount,
   FetchGlobalSongCount,
   FetchAnnouncements,
-  /// Title, artists, duration in seconds, and the base62 id of a Spotify track.
-  GetLyrics(String, Vec<String>, f64, Option<String>),
+  /// Recording and optional base62 id for Spotify's lyrics provider.
+  GetLyrics(LyricsIdentity, Option<String>),
   /// Fetch Spotify's Made For You page for Discover.
   GetMadeForYou,
   /// Fetch Spotify's "Browse all" tiles.
@@ -483,6 +489,7 @@ fn soloist_ws_transport(io_event: &IoEvent) -> bool {
       | IoEvent::PreviousTrack
       | IoEvent::ForcePreviousTrack
       | IoEvent::Seek(_)
+      | IoEvent::ConnectSeek(..)
       | IoEvent::ChangeVolume(_)
       | IoEvent::Shuffle(_)
       | IoEvent::Repeat(_)
@@ -556,7 +563,10 @@ impl Network {
       return true;
     }
     #[cfg(feature = "audio-decode-queue")]
-    if matches!(io_event, IoEvent::DecodedFollowup(..)) {
+    if matches!(
+      io_event,
+      IoEvent::DecodedFollowup(..) | IoEvent::DecodedSeek(..)
+    ) {
       return true;
     }
     #[cfg(feature = "art-decode")]
@@ -713,7 +723,10 @@ impl Network {
       return true;
     }
     #[cfg(feature = "audio-decode-queue")]
-    if matches!(io_event, IoEvent::DecodedFollowup(..)) {
+    if matches!(
+      io_event,
+      IoEvent::DecodedFollowup(..) | IoEvent::DecodedSeek(..)
+    ) {
       return true;
     }
     matches!(
@@ -724,6 +737,7 @@ impl Network {
         | IoEvent::PreviousTrack
         | IoEvent::ForcePreviousTrack
         | IoEvent::Seek(_)
+        | IoEvent::ConnectSeek(..)
         | IoEvent::Shuffle(_)
         | IoEvent::Repeat(_)
         | IoEvent::ChangeVolume(_)
@@ -890,6 +904,9 @@ impl Network {
       }
       IoEvent::Seek(position_ms) => {
         self.seek(position_ms).await;
+      }
+      IoEvent::ConnectSeek(position_ms, generation) => {
+        self.connect_seek(position_ms, generation).await;
       }
       IoEvent::NextTrack => {
         self.next_track().await;
@@ -1085,7 +1102,7 @@ impl Network {
       // lands here otherwise (e.g. Spotify is playing). No Spotify work to do.
       IoEvent::ReplayCurrentTrack => {}
       #[cfg(feature = "audio-decode-queue")]
-      IoEvent::DecodedFollowup(..) => {}
+      IoEvent::DecodedFollowup(..) | IoEvent::DecodedSeek(..) => {}
       IoEvent::ResumeSpotifyContext(context_uri, resume_track_uri) => {
         self
           .resume_spotify_context(context_uri, resume_track_uri)
@@ -1121,8 +1138,8 @@ impl Network {
       IoEvent::FetchAnnouncements => {
         self.fetch_announcements().await;
       }
-      IoEvent::GetLyrics(track, artists, duration, spotify_id) => {
-        self.get_lyrics(track, artists, duration, spotify_id).await;
+      IoEvent::GetLyrics(track, spotify_id) => {
+        self.get_lyrics(track, spotify_id).await;
       }
       #[cfg(feature = "art-decode")]
       IoEvent::FetchCoverArt(request) => {
@@ -2157,7 +2174,7 @@ mod tests {
       IoEvent::FetchGlobalSongCount,
       IoEvent::IncrementGlobalSongCount,
       IoEvent::FetchAnnouncements,
-      IoEvent::GetLyrics(String::new(), Vec::new(), 0.0, None),
+      IoEvent::GetLyrics(Default::default(), None),
       IoEvent::GetFriendCode,
       IoEvent::GetFriends,
       IoEvent::AddFriendByCode(String::new()),
@@ -2751,6 +2768,106 @@ mod tests {
       };
       network.begin_spotify_login().await;
       assert_eq!(app.lock().await.status_message(), Some(expected.as_str()));
+    }
+  }
+
+  #[tokio::test]
+  async fn connect_restart_is_the_only_seek_to_leave_the_pump() {
+    use super::metadata::tests::{fake_spotify_login, read_http_request};
+    use tokio::io::AsyncWriteExt;
+    let (app, rx) = app_with_a_session_and_channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (spotify, _fake) =
+      fake_spotify_login(format!("http://{}/v1/", listener.local_addr().unwrap()));
+    let mut network = Network::new(Some(spotify), &app);
+    network.rate_gate = requests::RateLimitGate::default();
+    let server = tokio::spawn(async move {
+      let (mut stream, _) = listener.accept().await.unwrap();
+      let request = read_http_request(&mut stream).await;
+      stream
+        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+        .await
+        .unwrap();
+      request
+    });
+    {
+      let mut app = app.lock().await;
+      let mut ctx = crate::core::test_helpers::playing_with_art("a", "");
+      ctx.item = Some(rspotify::model::PlayableItem::Episode(
+        crate::infra::media_metadata::tests::episode(),
+      ));
+      ctx.progress = Some(chrono::TimeDelta::seconds(60));
+      app.accept_playback_poll(ctx);
+      app.seek_forwards();
+      app.seek_forwards();
+      app.previous_track();
+    }
+    let stale = rx.try_recv().unwrap();
+    let restart = rx.try_recv().unwrap();
+    assert!(matches!(stale, IoEvent::ConnectSeek(90_000, _)));
+    assert!(matches!(restart, IoEvent::ConnectSeek(0, _)));
+    network.handle_network_event(stale).await;
+    network.handle_network_event(restart).await;
+    let request = tokio::time::timeout(Duration::from_secs(5), server)
+      .await
+      .unwrap()
+      .unwrap();
+    assert!(
+      request.starts_with("PUT /v1/me/player/seek?position_ms=0&"),
+      "{request}"
+    );
+    assert!(request.contains("expected_device=external"));
+    assert!(request.contains("expected_uri=spotify%3Aepisode%3A"));
+    assert!(app.lock().await.api_error().is_empty());
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[tokio::test]
+  async fn an_item_seek_is_not_retried_on_a_saved_device() {
+    let (app, rx) = app_with_a_session_and_channel();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.rate_gate = requests::RateLimitGate::default();
+    {
+      let mut app = app.lock().await;
+      app.remember_spotify_device("different");
+      app.current_playback_context = Some(crate::core::test_helpers::playing_with_art("a", ""));
+      app.seek_to(90_000);
+    }
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    let _fake = requests::fake::use_scripted_spotify(move |method, path| {
+      assert_eq!(method.as_str(), "PUT");
+      assert_eq!(path, "me/player/seek");
+      count.set(count.get() + 1);
+      Err(anyhow::anyhow!("404 NO_ACTIVE_DEVICE"))
+    });
+    network.handle_network_event(rx.try_recv().unwrap()).await;
+    assert_eq!(calls.get(), 1);
+  }
+
+  #[tokio::test]
+  async fn superseded_connect_seek_never_reaches_the_request_after_queue_or_rate_delay() {
+    for defer in [false, true] {
+      let (app, rx) = app_with_a_session_and_channel();
+      let mut network = rate_limited_pump_network(&app).await;
+      {
+        let mut app = app.lock().await;
+        app.current_playback_context = Some(crate::core::test_helpers::playing_with_art("a", ""));
+        app.seek_to(90_000);
+      }
+      let mut seek = rx.try_recv().unwrap();
+      if defer {
+        network.handle_network_event(seek).await;
+        assert_eq!(network.deferred.len(), 1);
+        network.flush_deferred().await;
+        seek = rx.try_recv().unwrap();
+      }
+      app.lock().await.next_track();
+      assert!(matches!(rx.try_recv(), Ok(IoEvent::NextTrack)));
+      network.rate_gate = requests::RateLimitGate::default();
+      let _fake = requests::fake::use_scripted_spotify(|_, path| panic!("stale request: {path}"));
+      network.handle_network_event(seek).await;
+      assert!(rx.try_recv().is_err());
     }
   }
 

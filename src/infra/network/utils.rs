@@ -1,5 +1,5 @@
 use super::Network;
-use crate::core::app::{Announcement, AnnouncementLevel, App, LyricsStatus};
+use crate::core::app::{Announcement, AnnouncementLevel, App, LyricsIdentity, LyricsStatus};
 use chrono::{DateTime, Utc};
 #[cfg(feature = "spotify-session")]
 use reqwest::Method;
@@ -76,13 +76,7 @@ struct AnnouncementRecord {
 }
 
 pub trait UtilsNetwork {
-  async fn get_lyrics(
-    &mut self,
-    track: String,
-    artists: Vec<String>,
-    duration: f64,
-    spotify_id: Option<String>,
-  );
+  async fn get_lyrics(&mut self, track: LyricsIdentity, spotify_id: Option<String>);
   async fn increment_global_song_count(&mut self);
   async fn fetch_global_song_count(&mut self);
   async fn fetch_announcements(&mut self);
@@ -90,7 +84,12 @@ pub trait UtilsNetwork {
 
 /// Publish an LRCLIB answer for the current track: synced lyrics first, then
 /// plain lyrics as static text, else not found.
-fn apply_lyrics_response(app: &mut App, lrc_resp: Option<LrcResponse>, duration: f64) {
+fn apply_lyrics_response(
+  app: &mut App,
+  track: &LyricsIdentity,
+  lrc_resp: Option<LrcResponse>,
+  duration: f64,
+) {
   let found = lrc_resp.and_then(|resp| {
     let synced = resp
       .syncedLyrics
@@ -106,11 +105,18 @@ fn apply_lyrics_response(app: &mut App, lrc_resp: Option<LrcResponse>, duration:
       .filter(|text| !text.trim().is_empty())
       .map(|plain| (synthesize_plain_lyrics(plain, duration), false))
   });
-  publish_lyrics(app, found);
+  publish_lyrics(app, track, found);
 }
 
 /// Publish lyrics lines for the current track, or not found.
-fn publish_lyrics(app: &mut App, found: Option<(Vec<(u128, String)>, bool)>) {
+pub(crate) fn publish_lyrics(
+  app: &mut App,
+  track: &LyricsIdentity,
+  found: Option<(Vec<(u128, String)>, bool)>,
+) {
+  if !app.accepts_lyrics(track) {
+    return;
+  }
   match found {
     Some((lyrics, synced)) => app.set_lyrics(LyricsStatus::Found, Some(lyrics), synced),
     None => app.set_lyrics(LyricsStatus::NotFound, None, false),
@@ -148,43 +154,23 @@ async fn spotify_lyrics(
 }
 
 impl UtilsNetwork for Network {
-  async fn get_lyrics(
-    &mut self,
-    track: String,
-    artists: Vec<String>,
-    duration: f64,
-    spotify_id: Option<String>,
-  ) {
-    // The identity latch and the plugin-facing `lyrics_state_is_current` gate
-    // both key on the joined display credit (`primary_artist()`), so build the
-    // identity from the same join here.
-    let request_identity = (track.clone(), artists.join(", "));
-    let client = super::requests::shared_http_client();
-
-    // Update state to loading
-    {
-      let mut app = self.app.lock().await;
-      if app.desired_lyrics_identity.as_ref() != Some(&request_identity) {
-        return;
-      }
-      app.set_lyrics(LyricsStatus::Loading, None, false);
+  async fn get_lyrics(&mut self, track: LyricsIdentity, spotify_id: Option<String>) {
+    if !self.app.lock().await.accepts_lyrics(&track) {
+      return;
     }
-
+    let duration = f64::from(track.duration_ms) / 1000.0;
     if let Some(found) = spotify_lyrics(spotify_id.as_deref(), duration).await {
       let mut app = self.app.lock().await;
-      if app.desired_lyrics_identity.as_ref() == Some(&request_identity) {
-        publish_lyrics(&mut app, Some(found));
-      }
+      publish_lyrics(&mut app, &track, Some(found));
       return;
     }
-
-    let lrc_resp = fetch_lrclib_lyrics(client, &track, &artists, duration).await;
-
+    if !self.app.lock().await.accepts_lyrics(&track) {
+      return;
+    }
+    let client = super::requests::shared_http_client();
+    let lrc_resp = fetch_lrclib_lyrics(client, &track.title, &track.artists, duration).await;
     let mut app = self.app.lock().await;
-    if app.desired_lyrics_identity.as_ref() != Some(&request_identity) {
-      return;
-    }
-    apply_lyrics_response(&mut app, lrc_resp, duration);
+    apply_lyrics_response(&mut app, &track, lrc_resp, duration);
   }
 
   async fn increment_global_song_count(&mut self) {
@@ -605,7 +591,7 @@ mod tests {
   use super::{
     announcements_from_feed, apply_lyrics_response, artist_query_candidates,
     parse_announcement_datetime, parse_synced_lyrics, pick_search_result, synthesize_plain_lyrics,
-    AnnouncementFeedResponse, LrcResponse,
+    AnnouncementFeedResponse, LrcResponse, LyricsIdentity,
   };
   use crate::core::app::{Announcement, AnnouncementLevel, App, DisplayDomain, LyricsStatus};
 
@@ -727,13 +713,22 @@ mod tests {
     assert!(pick_search_result(results, 200.0).is_none());
   }
 
+  fn lyric_request() -> (App, LyricsIdentity) {
+    let mut app = App::default_connected().with_playback(
+      crate::core::test_helpers::playing_with_art("0000000000000000000002", ""),
+    );
+    let request = app.seed_lyrics_identity();
+    (app, request)
+  }
+
   #[test]
   fn a_synced_lrclib_response_publishes_lyrics_under_a_new_revision() {
-    let mut app = App::default();
+    let (mut app, request) = lyric_request();
     let before = app.display_revisions().get(DisplayDomain::Lyrics);
 
     apply_lyrics_response(
       &mut app,
+      &request,
       Some(search_result(Some("[00:01.00] hi"), None, None)),
       180.0,
     );
@@ -780,9 +775,10 @@ mod tests {
 
   #[test]
   fn synced_lyrics_of_only_lrc_tags_fall_back_to_plain_lyrics() {
-    let mut app = App::default();
+    let (mut app, request) = lyric_request();
     apply_lyrics_response(
       &mut app,
+      &request,
       Some(search_result(
         Some("[ar:X]\n[ti:Y]"),
         Some("plain words"),

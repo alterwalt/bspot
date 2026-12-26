@@ -143,7 +143,16 @@ fn animation_active(app: &App) -> bool {
   let lyrics_pane_moves = app.playing_as_of_last_tick()
     || app.view.lyrics_view.is_easing()
     || app.view.lyrics_view.manual_index.is_some();
-  (current_route.id == RouteId::Home && app.user_config.behavior.banner_gradient)
+  if app.player_visible() {
+    let areas = crate::tui::layout::player_areas(app);
+    return (!areas.spectrum.is_empty() && app.audio_capture_active && app.visualizer_moves())
+      || (!areas.lyrics.is_empty() && lyrics_pane_moves && app.lyrics().is_some())
+      || app.view.liked_song_animation_frame.is_some()
+      || app.theme_fade_active();
+  }
+  (!app.view.player.started
+    && current_route.id == RouteId::Home
+    && app.user_config.behavior.banner_gradient)
     || current_route.active_block == ActiveBlock::Analysis
     || (app.visualizer_moves() && pane_shows(Pane::Visualizer))
     || ((current_route.id == RouteId::LyricsView
@@ -153,11 +162,25 @@ fn animation_active(app: &App) -> bool {
     || app.theme_fade_active()
 }
 
+fn prepare_pages(app: &mut App) {
+  app.start_pages();
+  let blocked = !app.player_visible()
+    || app.plugin_popup.is_some()
+    || app.soloist_offer_shows()
+    || app.soloist_pairing_device().is_some();
+  app.player_idle(std::time::Instant::now(), blocked);
+  app.observe_player();
+}
+
 /// Draw one frame of the screen that `active_block` names.
 fn draw_frame(f: &mut ratatui::Frame<'_>, app: &mut App, active_block: ActiveBlock) {
   use ratatui::{prelude::Style, widgets::Block};
   // The layout reads `app.view.size`, so it must be the size of this frame.
   sync_viewport(app, f.area());
+  handlers::player_page::reconcile_filter(app);
+  let visible = app.player_visible();
+  ui::player_page::begin_frame(app, f.area());
+  ui::player::begin_playbar_frame();
   if active_block == ActiveBlock::HelpMenu {
     ui::ensure_help_menu_model(app);
   }
@@ -166,7 +189,11 @@ fn draw_frame(f: &mut ratatui::Frame<'_>, app: &mut App, active_block: ActiveBlo
     f.area(),
   );
 
+  if ui::player_page::strip_visible(app) {
+    ui::player_page::strip(f, app);
+  }
   match active_block {
+    _ if visible => ui::player_page::draw(f, app),
     ActiveBlock::HelpMenu => ui::draw_help_menu(f, app),
     ActiveBlock::Queue => ui::draw_queue(f, app),
     ActiveBlock::Party => {
@@ -254,6 +281,13 @@ fn dispatch_key(key: Key, app: &mut App) -> bool {
   };
   let current_active_block = app.get_current_route().active_block;
 
+  if key != app.user_config.keys.list_first
+    || current_active_block == ActiveBlock::Input
+    || !ui::player_page::page_active(app)
+    || app.plugin_popup.is_some()
+  {
+    app.view.player.prefix = None;
+  }
   if current_active_block == ActiveBlock::ExitPrompt {
     match key {
       Key::Enter | Key::Char('y') | Key::Char('Y') => {
@@ -268,13 +302,18 @@ fn dispatch_key(key: Key, app: &mut App) -> bool {
       }
       _ => {}
     }
-  } else if app.soloist_offer_shows() || app.soloist_pairing_device().is_some() {
+  } else if app.plugin_popup.is_some()
+    || app.soloist_offer_shows()
+    || app.soloist_pairing_device().is_some()
+  {
     // A Soloist modal sits over every screen, an open input included.
     handlers::handle_app(key, app);
   } else if current_active_block == ActiveBlock::Input {
     handlers::input_handler(key, app);
   } else if key_reaches_handlers_before_back(app, key) {
     handlers::handle_app(key, app);
+  } else if handlers::player_page::handle(key, app) {
+    return false;
   } else if key == app.user_config.keys.back {
     if !handlers::leave_focused_pane(app)
       && !back_key_clears_playlist_filter(app, current_active_block)
@@ -375,6 +414,7 @@ pub async fn start_ui(
 
       handlers::show_main_for_new_screen(&mut app, route_depth);
       route_depth = app.navigation_depth();
+      prepare_pages(&mut app);
 
       let active_block = app.get_current_route().active_block;
 
@@ -486,6 +526,9 @@ pub async fn start_ui(
 }
 
 #[cfg(test)]
+mod player_page_tests;
+
+#[cfg(test)]
 mod tests {
   use super::*;
   use crate::core::action::Action;
@@ -511,6 +554,24 @@ mod tests {
     app.view.input_cursor_position = 7;
     app.view.input_scroll_offset.set(2);
     app
+  }
+
+  #[test]
+  fn player_page_normal_home_launch_is_a_player_not_welcome() {
+    let mut app = app();
+    prepare_pages(&mut app);
+    let active = app.get_current_route().active_block;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(130, 38)).unwrap();
+    terminal.draw(|f| draw_frame(f, &mut app, active)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let row = |y| -> String { (0..130).map(|x| buffer[(x, y)].symbol()).collect() };
+    let screen = (0..38).map(row).collect::<Vec<_>>().join("\n");
+    for label in ["1 Player", "2 Library", "3 Spotify Search", "4 Settings"] {
+      assert!(row(0).contains(label), "{screen}");
+    }
+    assert!(screen.contains("now playing") && screen.contains("up next"));
+    assert!(!screen.contains("Welcome") && !screen.contains("Changelog"));
+    assert!(screen.contains("device"));
   }
 
   #[test]

@@ -26,6 +26,8 @@ use rspotify::model::PlayableItem;
 use rspotify::prelude::Id;
 use unicode_width::UnicodeWidthStr;
 
+pub(crate) mod page_transport;
+
 use super::util::{
   create_artist_string, display_track_progress, get_color, get_track_progress_percentage,
 };
@@ -43,15 +45,13 @@ const PLAYBAR_CONTROLS: [PlaybarControl; 8] = [
 /// Cell height / width assumed when the terminal's cell size is unknown.
 #[cfg(feature = "cover-art")]
 const COVER_ART_CELL_RATIO: f32 = 1.9;
-#[cfg(feature = "cover-art")]
-const PLAYBAR_TRACK_INFO_ROWS: u16 = 2;
-#[cfg(feature = "cover-art")]
-const PLAYBAR_PROGRESS_ROWS: u16 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PlaybarControl {
   Prev,
+  SeekBackward(u32),
   PlayPause,
+  SeekForward(u32),
   Next,
   Shuffle,
   Repeat,
@@ -61,52 +61,49 @@ pub(crate) enum PlaybarControl {
 }
 
 impl PlaybarControl {
-  /// The built-in (default) label for this control.
-  fn default_label(self, strings: &crate::core::i18n::screens::ScreenStrings) -> &'static str {
+  fn transport_key(self, app: &App) -> Option<crate::tui::event::Key> {
+    let keys = &app.user_config.keys;
     match self {
-      Self::Prev => strings.control_prev,
-      Self::PlayPause => strings.control_play,
-      Self::Next => strings.control_next,
-      Self::Shuffle => strings.control_shuffle,
-      Self::Repeat => strings.control_repeat,
-      Self::Like => strings.control_like,
-      Self::VolumeDown => strings.control_vol_down,
-      Self::VolumeUp => strings.control_vol_up,
+      Self::Prev => Some(keys.previous_track),
+      Self::SeekBackward(_) => Some(keys.seek_backwards),
+      Self::PlayPause => Some(keys.toggle_playback),
+      Self::SeekForward(_) => Some(keys.seek_forwards),
+      Self::Next => Some(keys.next_track),
+      _ => None,
     }
   }
 
-  /// The `playbar_control_labels` map key for this control.
-  const fn config_key(self) -> &'static str {
-    match self {
-      Self::Prev => "prev",
-      Self::PlayPause => "play_pause",
-      Self::Next => "next",
-      Self::Shuffle => "shuffle",
-      Self::Repeat => "repeat",
-      Self::Like => "like",
-      Self::VolumeDown => "vol_down",
-      Self::VolumeUp => "vol_up",
+  fn label(self, app: &App, compact: bool) -> String {
+    let strings = &app.strings().screens;
+    let choose = |icon, text| if compact { icon } else { text };
+    let (key, default) = match self {
+      Self::Prev => ("prev", choose("|◀", strings.control_prev)),
+      Self::PlayPause => ("play_pause", choose("▶II", strings.control_play)),
+      Self::Next => ("next", choose("▶|", strings.control_next)),
+      Self::SeekBackward(ms) => return format!("-{}s", f64::from(ms) / 1000.0),
+      Self::SeekForward(ms) => return format!("+{}s", f64::from(ms) / 1000.0),
+      Self::Shuffle => ("shuffle", strings.control_shuffle),
+      Self::Repeat => ("repeat", strings.control_repeat),
+      Self::Like => ("like", strings.control_like),
+      Self::VolumeDown => ("vol_down", strings.control_vol_down),
+      Self::VolumeUp => ("vol_up", strings.control_vol_up),
+    };
+    let labels = &app.user_config.behavior.playbar_control_labels;
+    if let Some(label) = labels.get(key) {
+      let mut label = label.clone();
+      crate::core::format::strip_line_controls(&mut label);
+      if label.width() > 0 {
+        return label;
+      }
     }
-  }
-
-  /// The label for this control, honoring a `playbar_control_labels` override
-  /// from config (falling back to the built-in default). Mouse hit-testing
-  /// uses the same resolver, so hitboxes always match what's rendered.
-  fn label(
-    self,
-    behavior: &crate::core::user_config::BehaviorConfig,
-    strings: &crate::core::i18n::screens::ScreenStrings,
-  ) -> std::borrow::Cow<'static, str> {
-    match behavior.playbar_control_labels.get(self.config_key()) {
-      Some(override_label) => std::borrow::Cow::Owned(override_label.clone()),
-      None => std::borrow::Cow::Borrowed(self.default_label(strings)),
-    }
+    default.to_owned()
   }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 struct PlaybarControlHitbox {
   control: PlaybarControl,
+  label: String,
   rect: Rect,
 }
 
@@ -166,67 +163,43 @@ fn now_playing_panel_beside(app: &App, layout_chunk: Rect) -> bool {
 }
 
 fn playbar_layout_areas(app: &App, layout_chunk: Rect) -> PlaybarLayoutAreas {
+  let inner = layout_chunk.inner(ratatui::layout::Margin::new(1, 1));
+  #[cfg(not(feature = "cover-art"))]
+  let _ = app;
   #[cfg(feature = "cover-art")]
-  {
-    // first create margins
-    let [other] = layout_chunk.layout(&Layout::horizontal([Constraint::Fill(1)]).margin(1));
-
-    let (other, cover_art) = if app
+  if inner.height >= 4
+    && app
       .user_config
       .do_draw_cover_art(crate::tui::cover_art::full_image_support())
-      && !now_playing_panel_beside(app, layout_chunk)
-    {
-      let cover_layout = playbar_cover_layout(
-        other,
-        app.user_config.behavior.playbar_cover_art_size_percent,
-        crate::tui::cover_art::cell_ratio().unwrap_or(COVER_ART_CELL_RATIO),
-      );
-      if let Some(rendered_size) =
-        crate::tui::cover_art::size_for(cover_layout.image_area, &app.cover_art)
-      {
-        let cover_layout = cover_layout.with_rendered_size(rendered_size);
-        let (artist_area, controls_area, progress_area) = split_cover_playbar_rows_localized(
-          other,
-          cover_layout.text_area,
-          cover_layout.image_area,
-          &app.user_config.behavior,
-          &app.strings().screens,
-        );
-
+    && !now_playing_panel_beside(app, layout_chunk)
+  {
+    let cover = playbar_cover_layout(
+      inner,
+      app.user_config.behavior.playbar_cover_art_size_percent,
+      crate::tui::cover_art::cell_ratio().unwrap_or(COVER_ART_CELL_RATIO),
+    );
+    // Leave at least a compact transport and an hours-aware gauge beside art.
+    if cover.text_area.width >= 38 {
+      if let Some(size) = crate::tui::cover_art::size_for(cover.image_area, &app.cover_art) {
+        let cover = cover.with_rendered_size(size);
+        let (artist_area, controls_area, progress_area) =
+          split_cover_playbar_rows(inner, cover.text_area, cover.image_area);
         return PlaybarLayoutAreas {
           artist_area,
           controls_area,
           progress_area,
-          cover_art: Some(cover_layout.image_area),
+          cover_art: Some(cover.image_area),
         };
-      } else {
-        (other, None)
       }
-    } else {
-      (other, None)
-    };
-
-    let (artist_area, controls_area, progress_area) = split_playbar_rows(other);
-
-    PlaybarLayoutAreas {
-      artist_area,
-      controls_area,
-      progress_area,
-      cover_art,
     }
   }
-
-  #[cfg(not(feature = "cover-art"))]
-  {
-    let _ = app;
-    let [inner] = layout_chunk.layout(&Layout::horizontal([Constraint::Fill(1)]).margin(1));
-    let (artist_area, controls_area, progress_area) = split_playbar_rows(inner);
-
-    PlaybarLayoutAreas {
-      artist_area,
-      controls_area,
-      progress_area,
-    }
+  let (artist_area, controls_area, progress_area) = split_playbar_rows(inner);
+  PlaybarLayoutAreas {
+    artist_area,
+    controls_area,
+    progress_area,
+    #[cfg(feature = "cover-art")]
+    cover_art: None,
   }
 }
 
@@ -305,94 +278,19 @@ fn bottom_aligned_rect_within(bounds: Rect, size: Rect) -> Rect {
 }
 
 #[cfg(feature = "cover-art")]
-fn split_cover_playbar_rows_localized(
-  inner: Rect,
-  text_area: Rect,
-  image_area: Rect,
-  behavior: &crate::core::user_config::BehaviorConfig,
-  strings: &crate::core::i18n::screens::ScreenStrings,
-) -> (Rect, Rect, Rect) {
-  if inner.width == 0 || inner.height == 0 || text_area.width == 0 || text_area.height == 0 {
-    let empty = Rect::new(text_area.x, text_area.y, text_area.width, 0);
-    return (empty, empty, empty);
-  }
-
-  let progress_y = inner
-    .y
-    .saturating_add(inner.height.saturating_sub(PLAYBAR_PROGRESS_ROWS));
-  let image_bottom = image_area.y.saturating_add(image_area.height);
-  let progress_area = if image_bottom <= progress_y {
-    Rect::new(inner.x, progress_y, inner.width, PLAYBAR_PROGRESS_ROWS)
-  } else {
-    Rect::new(
-      text_area.x,
-      progress_y,
-      text_area.width,
-      PLAYBAR_PROGRESS_ROWS,
-    )
+fn split_cover_playbar_rows(inner: Rect, text_area: Rect, image_area: Rect) -> (Rect, Rect, Rect) {
+  let (mut artist, controls, progress) = split_playbar_rows(text_area);
+  artist.height = artist.height.min(2);
+  artist.y = image_area.y.min(controls.y.saturating_sub(artist.height));
+  // A row below the actual image can use the thumbnail's columns again.
+  let reclaim = |row: Rect| {
+    if row.y >= image_area.bottom() {
+      Rect::new(inner.x, row.y, inner.width, row.height)
+    } else {
+      row
+    }
   };
-
-  let controls_area = cover_playbar_controls_area_localized(
-    inner,
-    text_area,
-    image_area,
-    progress_area,
-    behavior,
-    strings,
-  );
-  let artist_area = cover_playbar_artist_area(text_area, image_area, controls_area, progress_area);
-
-  (artist_area, controls_area, progress_area)
-}
-
-#[cfg(feature = "cover-art")]
-fn cover_playbar_controls_area_localized(
-  inner: Rect,
-  text_area: Rect,
-  image_area: Rect,
-  progress_area: Rect,
-  behavior: &crate::core::user_config::BehaviorConfig,
-  strings: &crate::core::i18n::screens::ScreenStrings,
-) -> Rect {
-  // Reserve room for the full control row: this only decides *whether* a controls
-  // row fits, and which controls actually apply depends on the owning source
-  // (`playbar_supported_controls`), which this layout pass has no `App` to ask.
-  // Sizing for the widest case keeps the row appearing in exactly the same
-  // situations as before, just with fewer buttons drawn in it.
-  let required_width =
-    playbar_controls_required_width_localized(behavior, &PLAYBAR_CONTROLS, strings);
-  let controls_y = progress_area.y.saturating_sub(1);
-  let image_bottom = image_area.y.saturating_add(image_area.height);
-
-  if image_bottom <= controls_y && inner.width >= required_width {
-    return Rect::new(inner.x, controls_y, inner.width, 1);
-  }
-
-  let artist_y = image_area.y.max(text_area.y);
-  let available_text_rows = controls_y.saturating_sub(artist_y);
-  if text_area.width >= required_width && available_text_rows >= PLAYBAR_TRACK_INFO_ROWS {
-    Rect::new(text_area.x, controls_y, text_area.width, 1)
-  } else {
-    Rect::new(text_area.x, text_area.y, text_area.width, 0)
-  }
-}
-
-#[cfg(feature = "cover-art")]
-fn cover_playbar_artist_area(
-  text_area: Rect,
-  image_area: Rect,
-  controls_area: Rect,
-  progress_area: Rect,
-) -> Rect {
-  let y = image_area.y.max(text_area.y);
-  let bottom = if controls_area.height > 0 {
-    controls_area.y
-  } else {
-    progress_area.y
-  };
-  let height = bottom.saturating_sub(y).min(PLAYBAR_TRACK_INFO_ROWS);
-
-  Rect::new(text_area.x, y, text_area.width, height)
+  (artist, reclaim(controls), reclaim(progress))
 }
 
 /// The controls that apply to whatever currently owns playback.
@@ -402,15 +300,47 @@ fn cover_playbar_artist_area(
 /// hit-testing accepted only Play/Pause — which left inert Shuffle/Repeat
 /// buttons sitting on the local playbar, inviting a click that did nothing.
 fn playbar_supported_controls(app: &App) -> Vec<PlaybarControl> {
-  let controls = playbar_supported_controls_for(
+  use rspotify::model::DisallowKey;
+  use PlaybarControl::*;
+  let source = non_spotify_source_playback_active(app);
+  if app.active_decoded_source() && !source && !app.queue_owns_playback() {
+    // No decoded session yet. The Spotify context underneath it is suspended.
+    return Vec::new();
+  }
+  let mut controls = playbar_supported_controls_for(
     app.queue_owns_playback(),
-    non_spotify_source_playback_active(app),
+    source,
     app.active_queueable_decoded_source(),
   );
-  if !app.apple_music_owns_playback() {
-    return controls;
+  if app.apple_music_owns_playback() {
+    controls = apple_music_controls(controls);
   }
-  apple_music_controls(controls)
+  if app.current_save_uri().is_none() {
+    controls.retain(|control| *control != Like);
+  }
+  if let Some(target) = app.seek_target().filter(|t| t.forward_ms != 0) {
+    if let Some(i) = controls.iter().position(|&c| c == PlayPause) {
+      controls.insert(i, SeekBackward(target.backward_ms));
+      controls.insert(i + 2, SeekForward(target.forward_ms));
+    }
+  }
+  if let Some(ctx) = app.spotify_controls_context() {
+    if ctx.device.is_restricted || app.playback_owner() == crate::core::app::PlaybackOwner::None {
+      return Vec::new();
+    }
+    controls.retain(|control| match control {
+      Prev => {
+        app.spotify_allows(DisallowKey::SkippingPrev)
+          || (app.song_progress_ms >= 3_000 && app.seek_target().is_some())
+      }
+      Next => app.spotify_allows(DisallowKey::SkippingNext),
+      PlayPause => app.spotify_toggle_will_pause().is_some(),
+      Shuffle => app.spotify_allows(DisallowKey::TogglingShuffle),
+      Repeat => app.spotify_allows_repeat_cycle(),
+      _ => true,
+    });
+  }
+  controls
 }
 
 /// Music keeps Prev/Next: `App::next_track` and `previous_track` step through
@@ -446,9 +376,8 @@ fn playbar_supported_controls_for(
   // still works and stays offered: `App::next_track` advances the queue and
   // `App::previous_track` restarts the queued track, both via the queue router.
   // Dropped: Shuffle/Repeat have no queue-slot state to show (`App::shuffle` /
-  // `App::repeat` no-op here), and Like acts on `current_playback_context` —
-  // under a suspended *Spotify* context that is a different track than the one on
-  // screen, so the button would save a song the user is not listening to.
+  // `App::repeat` no-op here). Keep the queue row transport-only; the Like
+  // shortcut resolves a Spotify slot from its own URI, not the suspended item.
   // Checked before `non_spotify_active`, which is false in exactly that case (a
   // suspended Spotify context sets no `*_playback`) and would otherwise hand back
   // all eight controls.
@@ -478,111 +407,146 @@ fn playbar_supported_controls_for(
     | PlaybarControl::Next
     | PlaybarControl::Shuffle
     | PlaybarControl::Repeat => queueable_decoded,
-    PlaybarControl::Like => false,
+    PlaybarControl::Like | PlaybarControl::SeekBackward(_) | PlaybarControl::SeekForward(_) => {
+      false
+    }
   });
   controls
 }
 
-fn playbar_control_hitboxes_in_area_localized(
-  controls_area: Rect,
-  behavior: &crate::core::user_config::BehaviorConfig,
-  controls: &[PlaybarControl],
-  strings: &crate::core::i18n::screens::ScreenStrings,
-) -> Vec<PlaybarControlHitbox> {
-  if controls_area.width == 0 || controls_area.height == 0 {
+fn playbar_buttons(app: &App, area: Rect) -> Vec<PlaybarControlHitbox> {
+  if area.is_empty() {
     return Vec::new();
   }
 
-  let required_width = playbar_controls_required_width_localized(behavior, controls, strings);
-  let start_x = if controls_area.width > required_width {
-    controls_area
-      .x
-      .saturating_add((controls_area.width - required_width) / 2)
-  } else {
-    controls_area.x
+  let controls = playbar_supported_controls(app);
+  let width = usize::from(area.width);
+  // Prefer the localized row. Compact only the built-ins, never user labels.
+  let labels = |compact: bool, hints: bool, skip_hints: bool| {
+    controls
+      .iter()
+      .filter(|control| !compact || control.transport_key(app).is_some())
+      .map(|&control| {
+        let mut label = control.label(app, compact);
+        let skip = matches!(control, PlaybarControl::Prev | PlaybarControl::Next);
+        if let Some(key) = control
+          .transport_key(app)
+          .filter(|_| hints && (!skip || skip_hints))
+        {
+          let hint = crate::core::user_config::key_to_config_string(&key);
+          label.push_str(&format!("[{hint}]"));
+        }
+        (control, label)
+      })
+      .collect::<Vec<_>>()
   };
+  let mut candidates = labels(false, true, true);
+  let fits = |items: &[(PlaybarControl, String)]| {
+    items
+      .iter()
+      .map(|(_, label)| label.width() + 1)
+      .sum::<usize>()
+      <= width + 1
+  };
+  if !fits(&candidates) {
+    candidates = labels(true, true, true);
+  }
+  if !fits(&candidates) {
+    candidates = labels(true, true, false);
+  }
+  if !fits(&candidates) {
+    // A long binding is optional; a transport action is not a hint.
+    candidates = labels(true, false, false);
+  }
+  if !fits(&candidates) {
+    candidates.retain(|(c, _)| !matches!(c, PlaybarControl::Prev | PlaybarControl::Next));
+  }
 
-  let mut x = start_x;
-  let y = controls_area.y.saturating_add(controls_area.height / 2);
-  let right = controls_area.x.saturating_add(controls_area.width);
-  let mut hitboxes = Vec::with_capacity(controls.len());
-
-  for control in controls.iter().copied() {
-    let label = control.label(behavior, strings);
-    let width = unicode_width::UnicodeWidthStr::width(label.as_ref()) as u16;
-    if x.saturating_add(width) > right {
-      break;
+  if !fits(&candidates) {
+    // Keep play/pause even when the first label alone would overflow.
+    candidates.retain(|(control, _)| *control == PlaybarControl::PlayPause);
+    if !fits(&candidates) {
+      candidates = vec![(PlaybarControl::PlayPause, "▶".to_owned())];
     }
-    hitboxes.push(PlaybarControlHitbox {
-      control,
-      rect: Rect {
-        x,
-        y,
-        width,
-        height: 1,
-      },
-    });
-    x = x.saturating_add(width.saturating_add(1));
   }
-
-  hitboxes
-}
-
-fn playbar_controls_required_width_localized(
-  behavior: &crate::core::user_config::BehaviorConfig,
-  controls: &[PlaybarControl],
-  strings: &crate::core::i18n::screens::ScreenStrings,
-) -> u16 {
-  controls
+  let used = candidates
     .iter()
-    .enumerate()
-    .fold(0u16, |width, (idx, control)| {
-      width.saturating_add(u16::from(idx > 0)).saturating_add(
-        unicode_width::UnicodeWidthStr::width(control.label(behavior, strings).as_ref()) as u16,
-      )
+    .map(|(_, label)| label.width() + 1)
+    .sum::<usize>()
+    .saturating_sub(1);
+  let mut x = area.x + ((width - used) / 2) as u16;
+  candidates
+    .into_iter()
+    .map(|(control, label)| {
+      let rect = Rect::new(x, area.y, label.width() as u16, 1);
+      x = rect.right().saturating_add(1);
+      PlaybarControlHitbox {
+        control,
+        label,
+        rect,
+      }
     })
+    .collect()
 }
 
-pub(crate) fn playbar_control_hitboxes(
-  app: &App,
-  playbar_area: Rect,
-) -> Vec<(PlaybarControl, Rect)> {
-  if !playbar_controls_available(app) {
-    return Vec::new();
-  }
-
-  let controls_area = playbar_layout_areas(app, playbar_area).controls_area;
-  playbar_control_hitboxes_in_area_localized(
-    controls_area,
-    &app.user_config.behavior,
-    &playbar_supported_controls(app),
-    &app.strings().screens,
-  )
-  .into_iter()
-  .map(|hitbox| (hitbox.control, hitbox.rect))
-  .collect()
+// The console drives both draw and input on its block_on thread. Keep the
+// painted cells here, never in shared App state. A frame can contain both the
+// main bar and a Mini player pane, each with its own fitted cover.
+struct PaintedBar {
+  area: Rect,
+  origin: crate::core::app::SeekOrigin,
+  like_uri: Option<String>,
+  buttons: Vec<(PlaybarControl, Rect)>,
+  line: Option<PlaybarProgressLine>,
 }
 
-fn playbar_controls_available(app: &App) -> bool {
-  // The queue slot owns playback, so `draw_playbar` is rendering the queued track
-  // and `playbar_supported_controls` offers the controls that drive it. Checked
-  // first because neither fact below need hold: queueing from an idle app
-  // suspends nothing, leaving every `*_playback` `None` and (for a user who never
-  // started Spotify) no context either — which used to draw those controls while
-  // hit-testing returned no boxes, so they were inert.
-  if app.queue_owns_playback() {
-    return true;
-  }
+#[derive(PartialEq)]
+struct Scrub {
+  origin: crate::core::app::SeekOrigin,
+  viewport: crate::core::geometry::Viewport,
+  bar: Rect,
+  gauge: Rect,
+  duration_ms: u32,
+}
 
-  if app.current_playback_context.as_ref().is_some_and(|ctx| {
-    ctx.item.is_some()
-      || (app.is_streaming_active && app.native_device_id.is_some())
-      || app.soloist_is_target()
-  }) {
-    return true;
-  }
+thread_local! {
+  static PAINTED: std::cell::RefCell<Vec<PaintedBar>> = const { std::cell::RefCell::new(Vec::new()) };
+  static SCRUB: std::cell::Cell<Option<Scrub>> = const { std::cell::Cell::new(None) };
+}
 
-  non_spotify_source_playback_active(app)
+pub(crate) fn begin_playbar_frame() {
+  PAINTED.with_borrow_mut(Vec::clear);
+}
+
+pub(crate) fn end_scrub() {
+  SCRUB.set(None);
+}
+
+pub(crate) fn painted_seek_at(app: &App, area: Rect, x: u16, y: u16, drag: bool) -> Option<u32> {
+  PAINTED.with_borrow(|bars| {
+    let bar = bars.iter().find(|bar| bar.area == area)?;
+    let line = bar.line.as_ref()?;
+    if !line.contains(x, y) {
+      return None;
+    }
+    let target = app.seek_target()?;
+    if target.origin != bar.origin || target.duration_ms != line.duration_ms {
+      end_scrub();
+      return None;
+    }
+    let anchor = Scrub {
+      origin: target.origin,
+      viewport: app.view.size,
+      bar: area,
+      gauge: Rect::new(line.start, line.row, line.width, 1),
+      duration_ms: line.duration_ms,
+    };
+    if drag && SCRUB.take().as_ref() != Some(&anchor) {
+      return None;
+    }
+    SCRUB.set(Some(anchor));
+    Some(line.position_at(x))
+  })
 }
 
 /// True when a non-Spotify source (local/subsonic/radio/youtube) currently
@@ -625,17 +589,28 @@ pub(crate) fn playbar_control_at(
   x: u16,
   y: u16,
 ) -> Option<PlaybarControl> {
-  playbar_control_hitboxes(app, playbar_area)
-    .into_iter()
-    .find_map(|(control, rect)| rect.contains(Position { x, y }).then_some(control))
+  PAINTED.with_borrow(|bars| {
+    let bar = bars.iter().find(|bar| bar.area == playbar_area)?;
+    let &(control, _) = bar
+      .buttons
+      .iter()
+      .find(|(_, rect)| rect.contains(Position { x, y }))?;
+    // A non-seekable native item can change without changing the gauge origin.
+    if control == PlaybarControl::Like && bar.like_uri != app.current_save_uri() {
+      return None;
+    }
+    (bar.origin == app.transport_origin() && playbar_supported_controls(app).contains(&control))
+      .then_some(control)
+  })
 }
 
 /// Geometry of the seekable region of the playbar progress line, used to translate
 /// a mouse column into an absolute playback position. Mirrors ratatui's `LineGauge`
 /// layout: the left-aligned label is drawn first, then the gauge line begins one
 /// column after it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct PlaybarProgressLine {
+  label: String,
   /// Row the progress line is rendered on.
   pub(crate) row: u16,
   /// First column of the gauge line (the cell after the label + 1-column gap).
@@ -647,15 +622,53 @@ pub(crate) struct PlaybarProgressLine {
 }
 
 impl PlaybarProgressLine {
+  fn layout(area: Rect, position_ms: u128, duration_ms: u32) -> Option<Self> {
+    if area.height == 0 || area.width < 2 || duration_ms == 0 {
+      return None;
+    }
+    let duration = u128::from(duration_ms);
+    let position = position_ms.min(duration);
+    // Size the fields for the whole item. Scrubbing across an hour or ten
+    // minutes must not slide the gauge out from under the pointer.
+    let clock = |ms: u128| {
+      let s = ms / 1000;
+      if duration >= 3_600_000 {
+        let digits = (duration / 3_600_000).to_string().len();
+        format!("{:0digits$}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+      } else if duration >= 600_000 {
+        format!("{:02}:{:02}", s / 60, s % 60)
+      } else {
+        super::util::millis_to_minutes(ms)
+      }
+    };
+    let elapsed = clock(position);
+    let pair = format!("{elapsed}/{}", clock(duration));
+    let full = if duration < 600_000 {
+      display_track_progress(
+        position,
+        std::time::Duration::from_millis(duration_ms.into()),
+      )
+    } else {
+      format!("{pair} (-{})", clock(duration - position))
+    };
+    // LineGauge reserves one space even for an empty label.
+    let label = [full, pair, elapsed]
+      .into_iter()
+      .find(|s| s.width() + 1 + 16 <= usize::from(area.width))
+      .unwrap_or_default();
+    let start = area.x + label.width() as u16 + 1;
+    Some(Self {
+      label,
+      row: area.y,
+      start,
+      width: area.right() - start,
+      duration_ms,
+    })
+  }
+
   /// True when `(x, y)` lands on the seekable gauge line (excludes the time label).
   pub(crate) fn contains(&self, x: u16, y: u16) -> bool {
     y == self.row && x >= self.start && x < self.start + self.width
-  }
-
-  /// True when `y` is on the progress row, regardless of column (used for drags,
-  /// where the column is clamped into range rather than rejected).
-  pub(crate) fn on_row(&self, y: u16) -> bool {
-    y == self.row
   }
 
   /// Map a column to an absolute position in milliseconds, clamped to the line.
@@ -664,74 +677,22 @@ impl PlaybarProgressLine {
   pub(crate) fn position_at(&self, x: u16) -> u32 {
     let last = self.start + self.width.saturating_sub(1);
     let offset = x.clamp(self.start, last) - self.start;
-    let fraction = f64::from(offset) / f64::from(self.width.max(1));
-    (f64::from(self.duration_ms) * fraction).round() as u32
+    (u64::from(offset) * u64::from(self.duration_ms - 1) / u64::from((self.width - 1).max(1)))
+      as u32
   }
 }
 
 /// Compute the seekable geometry of the playbar progress line for the current
 /// playback, or `None` when nothing is playing or the line is not rendered (e.g.
 /// the single-row playbar, or a terminal too narrow to fit the gauge).
+#[cfg(test)]
 pub(crate) fn playbar_progress_line(app: &App, playbar_area: Rect) -> Option<PlaybarProgressLine> {
+  let target = app.seek_target()?;
   let progress_area = playbar_layout_areas(app, playbar_area).progress_area;
-  if progress_area.width == 0 || progress_area.height == 0 {
-    return None;
-  }
-
-  // Duration as shown on the playbar (native track info preferred). Mirrors
-  // draw_playbar's `display_duration_ms`, so keep the two in sync (player.rs ~761).
-  let duration_ms = if app.apple_music_owns_playback() {
-    crate::infra::media_metadata::current_playback_snapshot(app)?
-      .metadata
-      .duration_ms
-  } else {
-    // The Spotify playbar renders no gauge without an item, even if native
-    // metadata has arrived. Only Music's own playbar bypasses this guard.
-    let item = app
-      .current_playback_context
-      .as_ref()
-      .and_then(|ctx| ctx.item.as_ref())?;
-    if let Some(native_info) = &app.native_track_info {
-      native_info.duration_ms
-    } else {
-      match item {
-        PlayableItem::Track(track) => track.duration.num_milliseconds() as u32,
-        PlayableItem::Episode(episode) => episode.duration.num_milliseconds() as u32,
-        _ => return None,
-      }
-    }
-  };
-
-  // While the playback position is stale (tick loop stopped), draw_playbar
-  // swaps the gauge label for a warning, so the geometry below would not
-  // match the rendered bar; no seeking then.
-  app.playback_position_ms()?;
-
-  // Recreate the gauge label exactly as draw_playbar does so the computed line
-  // `start` matches the rendered bar. The label reflects a pending seek if one is
-  // in flight (see player.rs ~805), otherwise the current progress.
-  let progress_ms = app.seek_ms.unwrap_or(app.song_progress_ms);
-  let duration_std = std::time::Duration::from_millis(u64::from(duration_ms));
-  let label = display_track_progress(progress_ms, duration_std);
-
-  // LineGauge writes the label (capped at the area width), then starts the line one
-  // column later: `start = label_end + 1` (see ratatui-widgets LineGauge::render).
-  let label_width = (UnicodeWidthStr::width(label.as_str()) as u16).min(progress_area.width);
-  let start = progress_area.x + label_width + 1;
-  let right = progress_area.x + progress_area.width;
-  if start >= right {
-    return None;
-  }
-
-  Some(PlaybarProgressLine {
-    row: progress_area.y,
-    start,
-    width: right - start,
-    duration_ms,
-  })
+  PlaybarProgressLine::layout(progress_area, target.position_ms.into(), target.duration_ms)
 }
 
-fn render_playbar_template(app: &App, source: bool, values: &[&str]) -> String {
+fn render_playbar_template(app: &App, source: bool, width: u16, values: &[&str]) -> String {
   use crate::core::user_config::{FormatConfig, FORMAT_KEYS};
   static DEFAULTS: std::sync::OnceLock<FormatConfig> = std::sync::OnceLock::new();
   let defaults = DEFAULTS.get_or_init(FormatConfig::default_templates);
@@ -756,6 +717,15 @@ fn render_playbar_template(app: &App, source: bool, values: &[&str]) -> String {
       .collect();
     let mut rendered = crate::core::i18n::format_template(localized, &named);
     crate::core::format::strip_line_controls(&mut rendered);
+    if rendered.width() > usize::from(width) {
+      let state = values[0].trim_end();
+      let device = if source { values[2] } else { values[1] };
+      rendered = format!("{state} ({device})");
+      crate::core::format::strip_line_controls(&mut rendered);
+      if rendered.width() > usize::from(width) {
+        rendered = state.to_owned();
+      }
+    }
     rendered
   } else {
     configured.render(values)
@@ -764,35 +734,24 @@ fn render_playbar_template(app: &App, source: bool, values: &[&str]) -> String {
 
 fn draw_playbar_controls(f: &mut Frame<'_>, app: &App, controls_area: Rect) {
   let controls_style = Style::default().fg(app.user_config.theme.playbar_text.into());
-  for hitbox in playbar_control_hitboxes_in_area_localized(
-    controls_area,
-    &app.user_config.behavior,
-    &playbar_supported_controls(app),
-    &app.strings().screens,
-  ) {
-    let control = Paragraph::new(Span::styled(
-      hitbox
-        .control
-        .label(&app.user_config.behavior, &app.strings().screens)
-        .into_owned(),
-      controls_style,
-    ));
+  for hitbox in playbar_buttons(app, controls_area) {
+    PAINTED.with_borrow_mut(|bars| {
+      if let Some(bar) = bars.last_mut() {
+        bar.buttons.push((hitbox.control, hitbox.rect));
+      }
+    });
+    let control = Paragraph::new(Span::styled(hitbox.label, controls_style));
     f.render_widget(control, hitbox.rect);
   }
 }
 
 /// A badge on the free left part of the controls row, up to the first control.
 fn draw_playbar_badge(f: &mut Frame<'_>, app: &App, controls_area: Rect, badge: String) {
-  let first_control = playbar_control_hitboxes_in_area_localized(
-    controls_area,
-    &app.user_config.behavior,
-    &playbar_supported_controls(app),
-    &app.strings().screens,
-  )
-  .into_iter()
-  .map(|hitbox| hitbox.rect.x)
-  .min()
-  .unwrap_or_else(|| controls_area.right());
+  let first_control = playbar_buttons(app, controls_area)
+    .into_iter()
+    .map(|hitbox| hitbox.rect.x)
+    .min()
+    .unwrap_or_else(|| controls_area.right());
   let width = first_control
     .saturating_sub(controls_area.x)
     .saturating_sub(1);
@@ -1176,6 +1135,7 @@ fn render_local_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect, view: 
   let title = render_playbar_template(
     app,
     true,
+    layout_chunk.width.saturating_sub(2),
     &[
       // state — left-aligned to 7 cols (matches `{:-7}`)
       &super::util::pad_to_width(play_title, 7),
@@ -1249,22 +1209,71 @@ fn render_local_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect, view: 
   f.render_widget(artist, playbar_areas.artist_area);
 
   draw_playbar_controls(f, app, playbar_areas.controls_area);
+  draw_playbar_progress(
+    f,
+    app,
+    playbar_areas.progress_area,
+    view.position_ms,
+    view.duration_ms,
+    view.live,
+  );
 
-  // A live stream has no duration: never feed the zero into the percentage
-  // math (division by zero); render a full bar with elapsed time instead.
-  let (perc, song_progress_label) = if view.live {
+  #[cfg(feature = "cover-art")]
+  if let Some(cover_art) = playbar_areas.cover_art {
+    crate::tui::cover_art::render(f, cover_art, &app.cover_art, &app.user_config);
+  }
+}
+
+fn draw_playbar_progress(
+  f: &mut Frame<'_>,
+  app: &App,
+  area: Rect,
+  position: u128,
+  duration: u64,
+  live: bool,
+) {
+  if area.is_empty() {
+    return;
+  }
+  let text_style = Style::default().fg(app.user_config.theme.playbar_progress_text.into());
+  let (perc, song_progress_label) = if live {
     (
       100,
       app
         .strings()
         .screens
-        .live_elapsed(&super::util::millis_to_minutes(view.position_ms)),
+        .live_elapsed(&super::util::millis_to_minutes(position)),
     )
+  } else if app.playback_position_ms().is_none() {
+    f.render_widget(
+      Span::styled(app.strings().screens.position_stale, text_style),
+      area,
+    );
+    return;
   } else {
-    let duration_std = std::time::Duration::from_millis(view.duration_ms);
+    // Non-seekable items may still have read-only progress to show.
+    let target = app.seek_target();
+    let (position, duration) = target.as_ref().map_or(
+      (position, u32::try_from(duration).unwrap_or_default()),
+      |t| (t.position_ms.into(), t.duration_ms),
+    );
+    let Some(line) = PlaybarProgressLine::layout(area, position, duration) else {
+      f.render_widget(
+        Span::styled(super::util::millis_to_minutes(position), text_style),
+        area,
+      );
+      return;
+    };
+    if target.is_some() {
+      PAINTED.with_borrow_mut(|bars| {
+        if let Some(bar) = bars.last_mut() {
+          bar.line = Some(line.clone());
+        }
+      });
+    }
     (
-      get_track_progress_percentage(view.position_ms, duration_std),
-      display_track_progress(view.position_ms, duration_std),
+      get_track_progress_percentage(position, std::time::Duration::from_millis(duration.into())),
+      line.label,
     )
   };
   let modifier = if app.user_config.behavior.enable_text_emphasis {
@@ -1286,22 +1295,28 @@ fn render_local_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect, view: 
     .ratio(perc as f64 / 100.0)
     .filled_symbol(app.user_config.behavior.gauge_filled_icon.as_str())
     .unfilled_symbol(app.user_config.behavior.gauge_unfilled_icon.as_str())
-    .label(Span::styled(
-      &song_progress_label,
-      Style::default().fg(app.user_config.theme.playbar_progress_text.into()),
-    ));
-  f.render_widget(song_progress, playbar_areas.progress_area);
+    .label(Span::styled(song_progress_label, text_style));
+  f.render_widget(song_progress, area);
+}
 
-  // Paint the cover art into the slot `playbar_layout_areas` reserved — the
-  // layout only carves out the space; without this the sources' playbar shows
-  // a blank indent where the image belongs (Spotify's path does the same).
-  #[cfg(feature = "cover-art")]
-  if let Some(cover_art) = playbar_areas.cover_art {
-    crate::tui::cover_art::render(f, cover_art, &app.cover_art, &app.user_config);
-  }
+fn begin_bar(app: &App, layout_chunk: Rect) -> bool {
+  let like_uri = app.current_save_uri();
+  let can_like = like_uri.is_some();
+  PAINTED.with_borrow_mut(|bars| {
+    bars.retain(|bar| bar.area != layout_chunk);
+    bars.push(PaintedBar {
+      area: layout_chunk,
+      origin: app.transport_origin(),
+      like_uri,
+      buttons: Vec::new(),
+      line: None,
+    });
+  });
+  can_like
 }
 
 pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
+  let can_like = begin_bar(app, layout_chunk);
   // The Music app owns playback: show its track, not the paused Spotify one.
   #[cfg(feature = "apple-music")]
   if app.apple_music_owns_playback() {
@@ -1431,6 +1446,28 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     return;
   }
 
+  #[cfg(feature = "streaming")]
+  if let Some((_, info)) = app
+    .active_native_item()
+    .filter(|_| app.spotify_controls_context().is_none())
+  {
+    let view = LocalPlaybarView {
+      source_label: "Spotify",
+      name: info.name.clone(),
+      artists: info.artists.join(", "),
+      is_playing: app.native_is_playing.unwrap_or(true),
+      position_ms: app.song_progress_ms,
+      duration_ms: info.duration_ms.into(),
+      volume_percent: app.runtime_state.volume_percent,
+      queue_position: None,
+      live: false,
+      show_modes: false,
+      quality: None,
+    };
+    render_local_playbar(f, app, layout_chunk, &view);
+    return;
+  }
+
   let playbar_areas = playbar_layout_areas(app, layout_chunk);
   let artist_area = playbar_areas.artist_area;
   let progress_area = playbar_areas.progress_area;
@@ -1442,9 +1479,10 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   if let Some(current_playback_context) = &app.current_playback_context {
     if let Some(track_item) = &current_playback_context.item {
       // Use native playing state when streaming is active (more reliable for MPRIS controls)
+      let native = app.playback_owner() == crate::core::app::PlaybackOwner::NativeSpotify;
       let is_playing = app
         .native_is_playing
-        .filter(|_| app.is_streaming_active)
+        .filter(|_| native)
         .unwrap_or(current_playback_context.is_playing);
 
       let play_title = if is_playing {
@@ -1483,6 +1521,7 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
       let title = render_playbar_template(
         app,
         false,
+        layout_chunk.width.saturating_sub(2),
         &[
           // state — left-aligned to 7 cols (matches `{:-7}`)
           &super::util::pad_to_width(play_title, 7),
@@ -1563,7 +1602,7 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
       // Use native track info for instant display when available (e.g., after skipping tracks)
       // Falls back to API data when native info is not available
       let (display_name, display_artists, display_duration_ms) =
-        if let Some(ref native_info) = app.native_track_info {
+        if let Some(native_info) = app.native_track_info.as_ref().filter(|_| native) {
           (
             native_info.name.clone(),
             native_info.artists.join(", "),
@@ -1572,7 +1611,7 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
         } else {
           let artists_str = match track_item {
             PlayableItem::Track(track) => create_artist_string(&track.artists),
-            PlayableItem::Episode(episode) => format!("{} - {}", episode.name, episode.show.name),
+            PlayableItem::Episode(episode) => episode.show.name.clone(),
             _ => return,
           };
           (
@@ -1582,7 +1621,7 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
           )
         };
 
-      let track_name = if app.liked_song_ids_set().contains(&item_id) {
+      let track_name = if can_like && app.liked_song_ids_set().contains(&item_id) {
         format!("{}{}", app.user_config.padded_liked_icon(), display_name)
       } else {
         display_name
@@ -1609,48 +1648,17 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
         draw_playbar_badge(f, app, playbar_areas.controls_area, quality);
       }
 
-      let progress_ms = match app.seek_ms {
-        Some(seek_ms) => seek_ms,
-        None => app.song_progress_ms,
-      };
-
-      let duration_std = std::time::Duration::from_millis(display_duration_ms);
-      let perc = get_track_progress_percentage(progress_ms, duration_std);
-
-      // The loud-failure guard: a frontend that stops driving the tick would
-      // otherwise freeze this label at its last value indefinitely.
-      let song_progress_label = if app.playback_position_ms().is_none() {
-        app.strings().screens.position_stale.to_string()
-      } else {
-        display_track_progress(progress_ms, duration_std)
-      };
-      let modifier = if app.user_config.behavior.enable_text_emphasis {
-        Modifier::ITALIC | Modifier::BOLD
-      } else {
-        Modifier::empty()
-      };
-      let song_progress = LineGauge::default()
-        .filled_style(
-          Style::default()
-            .fg(app.user_config.theme.playbar_progress.into())
-            .add_modifier(modifier),
-        )
-        .unfilled_style(
-          Style::default()
-            .fg(app.user_config.theme.playbar_background.into())
-            .add_modifier(modifier),
-        )
-        .ratio(perc as f64 / 100.0)
-        .filled_symbol(app.user_config.behavior.gauge_filled_icon.as_str())
-        .unfilled_symbol(app.user_config.behavior.gauge_unfilled_icon.as_str())
-        .label(Span::styled(
-          &song_progress_label,
-          Style::default().fg(app.user_config.theme.playbar_progress_text.into()),
-        ));
-      f.render_widget(song_progress, progress_area);
+      draw_playbar_progress(
+        f,
+        app,
+        progress_area,
+        app.seek_ms.unwrap_or(app.song_progress_ms),
+        display_duration_ms,
+        false,
+      );
 
       // Draw "Like" animation (heart burst) if active
-      if let Some(frame) = app.view.liked_song_animation_frame {
+      if let Some(frame) = app.view.liked_song_animation_frame.filter(|_| can_like) {
         let total_frames = app.user_config.behavior.like_animation_frames.max(1);
         let progress = (total_frames.saturating_sub(frame)) as f64;
         let y_base = 20.0 + progress * 5.0; // Rise up
@@ -1945,35 +1953,6 @@ pub fn draw_device_list(f: &mut Frame<'_>, app: &App) {
   f.render_stateful_widget(device_list, devices_area, &mut state);
 }
 
-#[cfg(all(test, feature = "cover-art"))]
-fn split_cover_playbar_rows(
-  inner: Rect,
-  text_area: Rect,
-  image_area: Rect,
-  behavior: &crate::core::user_config::BehaviorConfig,
-) -> (Rect, Rect, Rect) {
-  split_cover_playbar_rows_localized(
-    inner,
-    text_area,
-    image_area,
-    behavior,
-    &crate::core::i18n::screens::EN,
-  )
-}
-#[cfg(test)]
-fn playbar_control_hitboxes_in_area(
-  area: Rect,
-  behavior: &crate::core::user_config::BehaviorConfig,
-  controls: &[PlaybarControl],
-) -> Vec<PlaybarControlHitbox> {
-  playbar_control_hitboxes_in_area_localized(
-    area,
-    behavior,
-    controls,
-    &crate::core::i18n::screens::EN,
-  )
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -1991,9 +1970,17 @@ mod tests {
     native_app_with_item(None)
   }
 
+  fn track_without_seek_steps() -> App {
+    let mut app = native_app_with_item(Some(PlayableItem::Track(
+      crate::core::test_helpers::full_track("0123456789012345678901", "Track"),
+    )));
+    app.user_config.behavior.seek_milliseconds = 0;
+    app
+  }
+
   #[allow(deprecated)]
   fn native_app_with_item(item: Option<PlayableItem>) -> App {
-    let mut app = App::default();
+    let mut app = App::default_connected();
     app.is_streaming_active = true;
     app.native_device_id = Some("native-device".to_string());
     app.current_playback_context = Some(CurrentPlaybackContext {
@@ -2077,8 +2064,71 @@ mod tests {
     assert!(playbar_progress_line(&app, area).is_none());
   }
 
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn playbar_same_title_poll_cannot_replace_a_native_episode() {
+    use crate::infra::network::{playback::PlaybackNetwork, requests::fake, Network};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(
+      tx,
+      crate::core::user_config::UserConfig::new(),
+      Some(std::time::SystemTime::now()),
+    );
+    let native = app.record_native_seeks();
+    app.is_streaming_active = true;
+    app.native_device_id = Some("native".into());
+    crate::infra::player::deliver_native_episode(&mut app);
+    assert!(rx.try_recv().is_ok()); // TrackChanged requested a poll.
+    let shared = std::sync::Arc::new(tokio::sync::Mutex::new(app));
+    let mut network = Network::new(None, &shared);
+    let mut poll = crate::core::test_helpers::playing_with_art("0000000000000000000002", "");
+    poll.device.id = Some("native".into());
+    let Some(PlayableItem::Track(track)) = &mut poll.item else {
+      unreachable!()
+    };
+    track.name = "Native episode".into();
+    let value = serde_json::to_value(poll).unwrap();
+    let _fake = fake::use_in_memory_spotify(vec![("me/player", None, value)]);
+    network.get_current_playback().await.unwrap();
+    let mut app = shared.lock().await;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 6)).unwrap();
+    terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+    let buffer = terminal.backend().buffer();
+    let row = |y| -> String { (0..80).map(|x| buffer[(x, y)].symbol()).collect() };
+    app.seek_forwards();
+    assert_eq!(native.try_recv(), Ok(30_000), "{} / {}", row(3), row(4));
+    assert!(row(3).contains("-15s[<]") && row(3).contains("+30s[>]"));
+    assert!(row(4).contains("/2:00:00"));
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[cfg(feature = "streaming")]
   #[test]
-  fn native_metadata_with_a_playback_item_keeps_its_seekable_line() {
+  fn playbar_native_track_changed_paints_the_episode_before_any_poll() {
+    let mut app = App::default_connected();
+    let native = app.record_native_seeks();
+    app.is_streaming_active = true;
+    app.native_device_id = Some("native".into());
+    crate::infra::player::deliver_native_episode(&mut app);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 6)).unwrap();
+    terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+    let buffer = terminal.backend().buffer();
+    let row = |y| -> String { (0..80).map(|x| buffer[(x, y)].symbol()).collect() };
+    assert!(row(1).contains("Native episode"), "{buffer:?}");
+    assert!(row(2).contains("Native show"));
+    assert!(row(3).contains("-15s[<]") && row(3).contains("+30s[>]"));
+    assert!(row(4).contains("/2:00:00"));
+    let line = playbar_progress_line(&app, buffer.area).unwrap();
+    assert_eq!(
+      buffer[(line.start, 4)].symbol(),
+      app.user_config.behavior.gauge_unfilled_icon
+    );
+    app.seek_forwards();
+    assert_eq!(native.try_recv(), Ok(30_000));
+  }
+
+  #[test]
+  fn native_metadata_without_a_native_owner_cannot_override_the_polled_duration() {
     let mut app = native_app_with_item(Some(PlayableItem::Track(
       crate::core::test_helpers::full_track("0123456789012345678901", "Track"),
     )));
@@ -2087,7 +2137,7 @@ mod tests {
       ..Default::default()
     });
     let line = playbar_progress_line(&app, Rect::new(0, 0, 160, 6)).unwrap();
-    assert_eq!(line.duration_ms, 240_000);
+    assert_eq!(line.duration_ms, 180_000);
   }
 
   #[test]
@@ -2172,32 +2222,38 @@ mod tests {
 
   #[test]
   fn control_hitboxes_handle_zero_sized_area() {
-    let behavior = crate::core::user_config::UserConfig::new().behavior;
-    assert!(
-      playbar_control_hitboxes_in_area(Rect::new(0, 0, 0, 0), &behavior, &PLAYBAR_CONTROLS)
-        .is_empty()
-    );
-    assert!(
-      playbar_control_hitboxes_in_area(Rect::new(0, 0, 10, 0), &behavior, &PLAYBAR_CONTROLS)
-        .is_empty()
-    );
+    let app = idle_native_app();
+    assert!(playbar_buttons(&app, Rect::new(0, 0, 0, 0)).is_empty());
+    assert!(playbar_buttons(&app, Rect::new(0, 0, 10, 0)).is_empty());
   }
 
   #[test]
-  fn control_hitboxes_truncate_for_tiny_widths() {
-    let behavior = crate::core::user_config::UserConfig::new().behavior;
-    let hitboxes =
-      playbar_control_hitboxes_in_area(Rect::new(5, 10, 8, 1), &behavior, &PLAYBAR_CONTROLS);
+  fn tiny_playbar_reserves_play_pause_before_previous() {
+    let hitboxes = playbar_buttons(&idle_native_app(), Rect::new(5, 10, 8, 1));
     assert_eq!(hitboxes.len(), 1);
-    assert_eq!(hitboxes[0].control, PlaybarControl::Prev);
-    assert_eq!(hitboxes[0].rect, Rect::new(5, 10, 6, 1));
+    assert_eq!(hitboxes[0].control, PlaybarControl::PlayPause);
+    assert_eq!(hitboxes[0].rect, Rect::new(7, 10, 3, 1));
+  }
+
+  #[test]
+  fn playbar_transport_shows_rebound_keys() {
+    let mut app = idle_native_app();
+    app.user_config.keys.toggle_playback = Key::Char('Z');
+    app.user_config.keys.previous_track = Key::Char('B');
+    app.user_config.keys.next_track = Key::Char('N');
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 6)).unwrap();
+    terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+    let row: String = (0..40)
+      .map(|x| terminal.backend().buffer()[(x, 3)].symbol())
+      .collect();
+    for hint in ["[B]", "[Z]", "[N]"] {
+      assert!(row.contains(hint), "{row}");
+    }
   }
 
   #[test]
   fn control_hitboxes_include_all_controls_when_wide_enough() {
-    let behavior = crate::core::user_config::UserConfig::new().behavior;
-    let hitboxes =
-      playbar_control_hitboxes_in_area(Rect::new(0, 0, 200, 1), &behavior, &PLAYBAR_CONTROLS);
+    let hitboxes = playbar_buttons(&track_without_seek_steps(), Rect::new(0, 0, 200, 1));
     assert_eq!(hitboxes.len(), PLAYBAR_CONTROLS.len());
     assert_eq!(hitboxes[0].control, PlaybarControl::Prev);
     assert_eq!(
@@ -2209,9 +2265,15 @@ mod tests {
   #[test]
   fn playbar_control_hitboxes_include_controls_for_idle_native_device() {
     let app = idle_native_app();
-    let hitboxes = playbar_control_hitboxes(&app, Rect::new(0, 0, 200, 6));
-
-    assert_eq!(hitboxes.len(), PLAYBAR_CONTROLS.len());
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 6)).unwrap();
+    terminal.draw(|f| draw_playbar(f, &app, f.area())).unwrap();
+    PAINTED.with_borrow(|bars| {
+      let buttons = &bars.last().unwrap().buttons;
+      let expected = PLAYBAR_CONTROLS
+        .into_iter()
+        .filter(|c| *c != PlaybarControl::Like);
+      assert!(buttons.iter().map(|(c, _)| *c).eq(expected));
+    });
   }
 
   #[cfg(feature = "cover-art")]
@@ -2256,42 +2318,39 @@ mod tests {
   #[cfg(feature = "cover-art")]
   #[test]
   fn cover_playbar_progress_reclaims_the_row_below_the_cover() {
-    let behavior = crate::core::user_config::UserConfig::new().behavior;
     let inner = Rect::new(1, 3, 49, 4);
     let text_area = Rect::new(10, 3, 40, 4);
     let image_area = Rect::new(1, 3, 6, 3);
     let (artist_area, controls_area, progress_area) =
-      split_cover_playbar_rows(inner, text_area, image_area, &behavior);
+      split_cover_playbar_rows(inner, text_area, image_area);
 
     assert_eq!(artist_area, Rect::new(10, 3, 40, 2));
-    assert_eq!(controls_area, Rect::new(10, 3, 40, 0));
+    assert_eq!(controls_area, Rect::new(10, 5, 40, 1));
     assert_eq!(progress_area, Rect::new(1, 6, 49, 1));
   }
 
   #[cfg(feature = "cover-art")]
   #[test]
   fn cover_playbar_progress_stays_beside_a_full_height_cover() {
-    let behavior = crate::core::user_config::UserConfig::new().behavior;
     let inner = Rect::new(1, 3, 49, 4);
     let text_area = Rect::new(10, 3, 40, 4);
     let image_area = Rect::new(1, 3, 8, 4);
     let (artist_area, controls_area, progress_area) =
-      split_cover_playbar_rows(inner, text_area, image_area, &behavior);
+      split_cover_playbar_rows(inner, text_area, image_area);
 
     assert_eq!(artist_area, Rect::new(10, 3, 40, 2));
-    assert_eq!(controls_area, Rect::new(10, 3, 40, 0));
+    assert_eq!(controls_area, Rect::new(10, 5, 40, 1));
     assert_eq!(progress_area, Rect::new(10, 6, 40, 1));
   }
 
   #[cfg(feature = "cover-art")]
   #[test]
   fn cover_playbar_rows_reserve_full_width_controls_below_the_cover() {
-    let behavior = crate::core::user_config::UserConfig::new().behavior;
     let inner = Rect::new(1, 3, 109, 6);
     let text_area = Rect::new(14, 3, 96, 6);
     let image_area = Rect::new(1, 3, 10, 4);
     let (artist_area, controls_area, progress_area) =
-      split_cover_playbar_rows(inner, text_area, image_area, &behavior);
+      split_cover_playbar_rows(inner, text_area, image_area);
 
     assert_eq!(artist_area, Rect::new(14, 3, 96, 2));
     assert_eq!(controls_area, Rect::new(1, 7, 109, 1));
@@ -2534,12 +2593,7 @@ mod tests {
     let badge_width = UnicodeWidthStr::width(badge.as_str()) as u16;
 
     let full_area = Rect::new(0, 0, 200, 1);
-    let hitboxes = playbar_control_hitboxes_in_area_localized(
-      full_area,
-      &app.user_config.behavior,
-      &playbar_supported_controls(&app),
-      &app.strings().screens,
-    );
+    let hitboxes = playbar_buttons(&app, full_area);
     let min_x = hitboxes.iter().map(|h| h.rect.x).min().unwrap();
     let max_x = hitboxes.iter().map(|h| h.rect.right()).max().unwrap();
     let controls_width = max_x - min_x;
@@ -2680,41 +2734,29 @@ mod tests {
   }
   #[test]
   fn translated_control_hitboxes_use_cell_width_and_keep_user_overrides() {
-    use crate::core::i18n::screens::{ZH_HANS, ZH_HANT};
-    let mut behavior = App::default().user_config.behavior;
-    let controls = [
-      PlaybarControl::Prev,
-      PlaybarControl::PlayPause,
-      PlaybarControl::Next,
-    ];
-    for strings in [&ZH_HANS, &ZH_HANT] {
+    use crate::core::i18n::Language;
+    for language in [Language::ZhHans, Language::ZhHant] {
+      let mut app = track_without_seek_steps();
+      app.user_config.behavior.language = language;
+      app.refresh_language();
       let area = Rect::new(4, 3, 100, 1);
-      let hitboxes =
-        playbar_control_hitboxes_in_area_localized(area, &behavior, &controls, strings);
-      assert_eq!(hitboxes.len(), controls.len());
+      let hitboxes = playbar_buttons(&app, area);
+      assert_eq!(hitboxes.len(), PLAYBAR_CONTROLS.len());
+      assert_eq!(hitboxes[0].label, "[上一首][p]");
       for hitbox in &hitboxes {
-        let label = hitbox.control.label(&behavior, strings);
-        assert_eq!(
-          usize::from(hitbox.rect.width),
-          UnicodeWidthStr::width(label.as_ref())
-        );
+        assert_eq!(usize::from(hitbox.rect.width), hitbox.label.width());
         assert!(hitbox.rect.right() <= area.right());
       }
       for pair in hitboxes.windows(2) {
         assert_eq!(pair[0].rect.right() + 1, pair[1].rect.x);
       }
+      app
+        .user_config
+        .behavior
+        .playbar_control_labels
+        .insert("prev".into(), "[我自己的 Prev]".into());
+      assert_eq!(playbar_buttons(&app, area)[0].label, "[我自己的 Prev][p]");
     }
-    behavior
-      .playbar_control_labels
-      .insert("prev".into(), "[我自己的 Prev]".into());
-    assert_eq!(
-      PlaybarControl::Prev.label(&behavior, &ZH_HANS),
-      "[我自己的 Prev]"
-    );
-    assert_eq!(
-      PlaybarControl::Prev.label(&behavior, &ZH_HANT),
-      "[我自己的 Prev]"
-    );
   }
 
   #[test]
@@ -2724,19 +2766,19 @@ mod tests {
     let mut app = App::default();
     let values = ["Playing", "Desk {volume}", "", "", "Off", "Off", "50", ""];
     assert_eq!(
-      render_playbar_template(&app, false, &values),
+      render_playbar_template(&app, false, 100, &values),
       "Playing (Desk {volume} | Shuffle: Off | Repeat: Off | Volume: 50%)"
     );
     app.user_config.behavior.language = Language::ZhHant;
     app.refresh_language();
-    let title = render_playbar_template(&app, false, &values);
+    let title = render_playbar_template(&app, false, 100, &values);
     assert!(title.contains("隨機播放"));
     assert!(title.contains("音量：50%"));
     assert!(title.contains("Desk {volume}"));
     app.user_config.format.playbar_status =
       crate::core::format::Template::parse("Volume: {volume}% / {device}", FORMAT_KEYS).unwrap();
     assert_eq!(
-      render_playbar_template(&app, false, &values),
+      render_playbar_template(&app, false, 20, &values),
       "Volume: 50% / Desk {volume}"
     );
   }
@@ -2768,7 +2810,7 @@ mod tests {
       "Playing (DeskSpeakerXY | Shuffle: Off | Repeat: Off | Volume: 50%)"
     );
     assert_eq!(baseline.width(), 66);
-    let current = render_playbar_template(&app, false, &values);
+    let current = render_playbar_template(&app, false, 100, &values);
     assert_eq!(current, baseline);
     assert_eq!(current.width(), baseline.width());
     let render = |title: &str| {
@@ -2782,7 +2824,7 @@ mod tests {
     assert_eq!(render(&current), render(&baseline));
     let mut party_values = values;
     party_values[7] = " | Host\tName\nX\rY";
-    let party = render_playbar_template(&app, false, &party_values);
+    let party = render_playbar_template(&app, false, 100, &party_values);
     assert!(party.ends_with(" | HostNameXY"));
     assert!(!party.contains(['\n', '\r', '\t']));
   }

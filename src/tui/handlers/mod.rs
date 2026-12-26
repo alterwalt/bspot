@@ -29,6 +29,7 @@ mod mouse;
 mod panes;
 mod party;
 mod playbar;
+pub(crate) mod player_page;
 mod playlist;
 mod playlist_sync;
 mod plugin_screen;

@@ -210,6 +210,45 @@ pub(super) async fn start_tokio(
       event => event,
     };
 
+    // An item-bound seek must never become a generic Seek for another router.
+    // Check once to select the player, and again after waiting for the worker
+    // and its stage lock. Neither wait, nor rodio, holds the App lock.
+    #[cfg(feature = "audio-decode-queue")]
+    if let IoEvent::DecodedSeek(ms, generation) = io_event {
+      let mut app = network.app.lock().await;
+      app.is_loading = false;
+      let player = app
+        .active_decoded_player()
+        .filter(|_| app.decoded_seek_is_current(generation))
+        .cloned();
+      let Some(player) = player else {
+        app.finish_decoded_seek(generation);
+        app.note_display_changes();
+        events_handled().notify_one();
+        continue;
+      };
+      // A Qobuz seek can wait for a segment download; keep it off the pump.
+      #[cfg(feature = "qobuz")]
+      let background = app.qobuz_playback.is_some() && !app.queue_owns_playback();
+      #[cfg(not(feature = "qobuz"))]
+      let background = false;
+      drop(app);
+      let state = network.app.clone();
+      let seek = tokio::task::spawn_blocking(move || {
+        player.seek_if_current(std::time::Duration::from_millis(ms.into()), || {
+          state.blocking_lock().decoded_seek_is_current(generation)
+        });
+        let mut app = state.blocking_lock();
+        app.finish_decoded_seek(generation);
+        app.note_display_changes();
+        events_handled().notify_one();
+      });
+      if !background {
+        let _ = seek.await;
+      }
+      continue;
+    }
+
     // Unwrap automatic decoded transports before lane and auth classification.
     // A ready handoff replaces the player identity. A failed one keeps it.
     #[cfg(feature = "audio-decode-queue")]
@@ -391,6 +430,197 @@ pub(super) async fn start_tokio(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(feature = "subsonic")]
+  mod decoded_seeks {
+    use super::*;
+    use crate::core::app::App;
+    use crate::infra::audio::LocalPlayer;
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::sync::Mutex;
+
+    // Keep the UI sender alive but release only this batch to the real pump.
+    async fn drain(app: &Arc<Mutex<App>>, events: impl IntoIterator<Item = IoEvent>) {
+      let (tx, rx) = mpsc::channel();
+      for event in events {
+        tx.send(event).unwrap();
+      }
+      drop(tx);
+      let mut network = Network::new(None, app);
+      start_tokio(rx, &mut network, RadioRestore::new()).await;
+    }
+
+    fn record(player: &LocalPlayer) -> mpsc::Receiver<u128> {
+      let (tx, rx) = mpsc::channel();
+      player.receive_seeks(move |pos| Ok(tx.send(pos.as_millis())?));
+      rx
+    }
+
+    #[tokio::test]
+    async fn subsonic_skip_blocks_steps_before_the_pump_and_drops_already_queued_seeks() {
+      for already_queued in [false, true] {
+        let (mut app, rx) = App::subsonic_without_duration();
+        let s = app.subsonic_playback.as_mut().unwrap();
+        let (player, mut output) = LocalPlayer::playing_for_test();
+        let seeks = record(&player);
+        s.player = player.clone();
+        let mut b = s.tracks[0].clone();
+        b.uri = Some("subsonic:track:2".into());
+        b.name = "B".into();
+        b.duration_ms = 180_000;
+        s.tracks.push(b);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        s.source = Arc::new(crate::infra::subsonic::SubsonicSource::new(
+          format!("http://{}", listener.local_addr().unwrap()),
+          "",
+          "",
+        ));
+        let server = tokio::spawn(async move {
+          let (mut socket, _) = listener.accept().await.unwrap();
+          let mut req = BufReader::new(&mut socket).lines();
+          let path = req.next_line().await.unwrap().unwrap();
+          assert!(path.starts_with("GET /rest/stream.view?") && path.contains("&id=2"));
+          while !req.next_line().await.unwrap().unwrap().is_empty() {}
+          let file = tempfile::NamedTempFile::new().unwrap();
+          crate::infra::audio::write_wav(file.path(), 44_100, 4410);
+          let wav = std::fs::read(file.path()).unwrap();
+          let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", wav.len());
+          socket.write_all(header.as_bytes()).await.unwrap();
+          socket.write_all(&wav).await.unwrap();
+        });
+
+        assert!(!player.is_paused() && !player.is_finished());
+        let mut batch = Vec::new();
+        if already_queued {
+          // An independent replacement ahead of the UI event, no App cancellation.
+          batch.push(IoEvent::NextTrack);
+        } else {
+          app.next_track();
+        }
+        let can_step = app.seek_target().is_some();
+        app.seek_forwards();
+        batch.extend(rx.try_iter());
+        assert_eq!(batch.len(), if already_queued { 2 } else { 1 });
+        // Let the in-memory mixer drain A before stage_file clears the sink.
+        output.by_ref().take(50_000).for_each(drop);
+        assert!(player.is_finished());
+        let app = Arc::new(Mutex::new(app));
+        drain(&app, batch).await;
+        assert_eq!(
+          app.lock().await.subsonic_playback.as_ref().unwrap().index,
+          1
+        );
+        server.await.unwrap();
+        assert!(!player.is_finished());
+        assert_eq!(seeks.try_iter().collect::<Vec<_>>(), Vec::<u128>::new());
+        assert_eq!(can_step, already_queued);
+        // Drain the mixer's intervening silence up to B's first position callback.
+        assert!(output.take(4096).any(|_| player.position().is_zero()));
+        app.lock().await.seek_forwards();
+        drain(&app, rx.try_iter()).await;
+        assert_eq!(seeks.try_iter().collect::<Vec<_>>(), [5_000]);
+      }
+    }
+
+    #[tokio::test]
+    async fn a_queued_step_cannot_follow_the_same_uri_to_a_new_player_or_stage() {
+      for replace_player in [false, true] {
+        let (mut app, rx) = App::subsonic_without_duration();
+        let original = record(&app.subsonic_playback.as_ref().unwrap().player);
+        app.seek_forwards();
+        let s = app.subsonic_playback.as_mut().unwrap();
+        if replace_player {
+          s.player = Arc::new(LocalPlayer::without_audio_device());
+        } else {
+          s.player.begin_stage();
+        }
+        let replacement = record(&s.player);
+        let app = Arc::new(Mutex::new(app));
+        drain(&app, [rx.try_recv().unwrap()]).await;
+        assert!(original.try_recv().is_err() && replacement.try_recv().is_err());
+        app.lock().await.seek_forwards();
+        drain(&app, rx.try_iter()).await;
+        assert_eq!(replacement.try_iter().collect::<Vec<_>>(), [5_000]);
+      }
+    }
+
+    #[tokio::test]
+    async fn a_clamped_subsonic_skip_leaves_the_original_item_seekable() {
+      let (mut app, rx) = App::subsonic_without_duration();
+      let seeks = record(&app.subsonic_playback.as_ref().unwrap().player);
+      app.next_track();
+      assert!(app.seek_target().is_none());
+      let app = Arc::new(Mutex::new(app));
+      drain(&app, rx.try_iter()).await;
+      app.lock().await.seek_to(32_000);
+      drain(&app, rx.try_iter()).await;
+      assert_eq!(seeks.try_iter().collect::<Vec<_>>(), [32_000]);
+    }
+
+    #[tokio::test]
+    async fn a_late_decoded_ack_cannot_erase_a_newer_step_and_failure_releases_it() {
+      let (app, rx) = App::subsonic_without_duration();
+      let player = app.subsonic_playback.as_ref().unwrap().player.clone();
+      player.pause();
+      let app = Arc::new(Mutex::new(app));
+      let ui = Arc::downgrade(&app);
+      let (tx, seeks) = mpsc::channel();
+      let mut first = true;
+      player.receive_seeks(move |pos| {
+        tx.send(pos.as_millis())?;
+        if std::mem::take(&mut first) {
+          // Still inside the first seek, before returning its acknowledgment.
+          let ui = ui.upgrade().unwrap();
+          let mut app = ui.try_lock().unwrap();
+          app.age_source_seek(Duration::from_millis(501));
+          app.seek_forwards();
+          Ok(())
+        } else {
+          anyhow::bail!("seek rejected")
+        }
+      });
+      assert!(player.is_paused() && player.position().is_zero());
+      app.lock().await.seek_forwards();
+      drain(&app, [rx.try_recv().unwrap()]).await;
+      assert_eq!(app.lock().await.seek_target().unwrap().position_ms, 10_000);
+      drain(&app, rx.try_iter()).await;
+      assert_eq!(seeks.try_iter().collect::<Vec<_>>(), [5_000, 10_000]);
+      assert_eq!(app.lock().await.seek_target().unwrap().position_ms, 0);
+    }
+
+    #[cfg(feature = "internet-radio")]
+    #[tokio::test]
+    async fn a_radio_handoff_cancels_even_a_seek_on_the_same_returning_player() {
+      use crate::core::source::Source;
+      let (mut app, rx) = App::subsonic_without_duration();
+      app.seek_forwards();
+      let s = app.subsonic_playback.take().unwrap();
+      let seeks = record(&s.player);
+      app.claim_decoded_sink(Source::Radio);
+      let mut station = s.tracks[0].clone();
+      station.uri = Some("radio:https://example.invalid".into());
+      app.radio_playback = Some(crate::infra::radio::RadioPlaybackState {
+        player: Arc::new(LocalPlayer::without_audio_device()),
+        station,
+        now_playing: Default::default(),
+      });
+      assert!(app.seek_target().is_none());
+      app.seek_forwards();
+      app.flush_pending_source_seek();
+      app.radio_playback = None;
+      app.claim_decoded_sink(Source::Subsonic);
+      app.subsonic_playback = Some(s);
+      let app = Arc::new(Mutex::new(app));
+      drain(&app, rx.try_iter()).await;
+      assert!(seeks.try_recv().is_err());
+      app.lock().await.seek_forwards();
+      drain(&app, rx.try_iter()).await;
+      assert_eq!(seeks.try_iter().collect::<Vec<_>>(), [5_000]);
+      assert_eq!(app.lock().await.seek_target().unwrap().position_ms, 0);
+    }
+  }
 
   #[cfg(all(
     unix,

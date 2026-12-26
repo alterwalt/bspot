@@ -18,6 +18,8 @@ use super::*;
 /// a value another frontend would also need belongs on `App` itself.
 #[derive(Default)]
 pub struct ViewState {
+  #[cfg(feature = "tui")]
+  pub(crate) player: PlayerView,
   /// Terminal geometry as of the last frame. The small/large search limits
   /// derive from it.
   pub size: Viewport,

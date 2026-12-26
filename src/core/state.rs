@@ -96,6 +96,8 @@ pub struct RuntimeState {
   pub dismissed_announcements: Vec<String>,
   pub sidebar_width_percent: u8,
   pub playbar_height_rows: u16,
+  /// Explicit inline Player preferences in art, queue, spectrum, lyrics order.
+  pub player_panels: [bool; 4],
   pub library_height_percent: u8,
   pub pane_layout: PaneNode,
   pub gui_pane_layout: GuiLayout,
@@ -122,6 +124,7 @@ impl Default for RuntimeState {
       dismissed_announcements: Vec::new(),
       sidebar_width_percent: 20,
       playbar_height_rows: 6,
+      player_panels: [true, true, true, false],
       library_height_percent: 30,
       pane_layout: PaneNode::default(),
       gui_pane_layout: GuiLayout::default(),
@@ -167,6 +170,9 @@ impl RuntimeState {
     if let Some(sidebar_width_percent) = state.sidebar_width_percent {
       self.sidebar_width_percent = sidebar_width_percent.min(100);
     }
+    if let Some(panels) = state.player_panels {
+      self.player_panels = panels;
+    }
     if let Some(playbar_height_rows) = state.playbar_height_rows {
       self.playbar_height_rows = playbar_height_rows.min(MAX_PLAYBAR_ROWS);
     }
@@ -211,6 +217,7 @@ impl RuntimeState {
       dismissed_announcements: Some(sanitized_ids(&self.dismissed_announcements)),
       sidebar_width_percent: Some(self.sidebar_width_percent.min(100)),
       playbar_height_rows: Some(self.playbar_height_rows.min(MAX_PLAYBAR_ROWS)),
+      player_panels: Some(self.player_panels),
       library_height_percent: Some(self.library_height_percent.min(100)),
       pane_layout: self.pane_layout.sanitized(),
       gui_pane_layout: Some(self.gui_pane_layout.sanitized()),
@@ -322,6 +329,8 @@ pub struct PersistedRuntimeState {
   pub sidebar_width_percent: Option<u8>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub playbar_height_rows: Option<u16>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub player_panels: Option<[bool; 4]>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub library_height_percent: Option<u8>,
   /// A layout this build cannot read (for example a pane from a newer release) loads as `None`.
@@ -485,6 +494,7 @@ impl PersistedRuntimeState {
       && self.dismissed_announcements.is_none()
       && self.sidebar_width_percent.is_none()
       && self.playbar_height_rows.is_none()
+      && self.player_panels.is_none()
       && self.library_height_percent.is_none()
       && self.pane_layout.is_none()
       && self.gui_pane_layout.is_none()
@@ -791,6 +801,7 @@ fn sanitized_persisted_state(state: &PersistedRuntimeState) -> PersistedRuntimeS
     seen_announcement_ids: state.seen_announcement_ids.as_deref().map(sanitized_ids),
     dismissed_announcements: state.dismissed_announcements.as_deref().map(sanitized_ids),
     sidebar_width_percent: state.sidebar_width_percent.map(|width| width.min(100)),
+    player_panels: state.player_panels,
     playbar_height_rows: state
       .playbar_height_rows
       .map(|rows| rows.min(MAX_PLAYBAR_ROWS)),
@@ -857,6 +868,9 @@ fn merge_state_patch(merged: &mut PersistedRuntimeState, patch: &PersistedRuntim
   }
   if let Some(sidebar_width_percent) = patch.sidebar_width_percent {
     merged.sidebar_width_percent = Some(sidebar_width_percent.min(100));
+  }
+  if patch.player_panels.is_some() {
+    merged.player_panels = patch.player_panels;
   }
   if let Some(playbar_height_rows) = patch.playbar_height_rows {
     merged.playbar_height_rows = Some(playbar_height_rows.min(MAX_PLAYBAR_ROWS));
@@ -1902,6 +1916,7 @@ mod tests {
       dismissed_announcements: Some(vec!["old".to_string()]),
       sidebar_width_percent: Some(25),
       playbar_height_rows: Some(7),
+      player_panels: Some([false, true, false, true]),
       library_height_percent: Some(35),
       pane_layout: Some(lyrics_beside_main()),
       gui_pane_layout: Some(GuiLayout::default()),
