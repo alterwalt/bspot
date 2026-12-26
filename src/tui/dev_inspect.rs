@@ -1,4 +1,4 @@
-//! A development aid: with `SPOTATUI_DEV_INSPECT=<dir>`, a line `<id>\t<wait_ms>\t<key>...` written to
+//! A development aid: with `BSPOT_DEV_INSPECT=<dir>`, a line `<id>\t<wait_ms>\t<key>...` written to
 //! `<dir>/in` types its keys as the terminal would, and the frame drawn after them lands in
 //! `<dir>/frame.json`. Keys use the config names (`j`, `enter`, `ctrl-f`); `text:<chars>` types each char.
 
@@ -15,7 +15,8 @@ use unicode_width::UnicodeWidthStr;
 use super::event::{Event, Key};
 use crate::core::user_config::parse_key_public;
 
-const ENV: &str = "SPOTATUI_DEV_INSPECT";
+// Never inherit the upstream inbox: starting the watcher deletes its pending request.
+const ENV: &str = "BSPOT_DEV_INSPECT";
 const POLL: Duration = Duration::from_millis(50);
 
 pub struct Inspector {
@@ -23,7 +24,7 @@ pub struct Inspector {
 }
 
 impl Inspector {
-  /// Starts the inbox watcher when `SPOTATUI_DEV_INSPECT` names a directory.
+  /// Starts the inbox watcher when `BSPOT_DEV_INSPECT` names a directory.
   pub fn from_env(tx: Sender<Event>) -> Option<Self> {
     Self::with_dir(std::env::var_os(ENV).map(PathBuf::from), tx)
   }
@@ -167,6 +168,77 @@ mod tests {
   use super::*;
   use ratatui::layout::Rect;
   use ratatui::style::{Color, Modifier};
+
+  #[test]
+  fn only_the_fork_inspector_can_consume_an_inbox() {
+    // Run the actual environment lookup and watcher in a short-lived process.
+    // A second exact filter marks the child without trusting an inherited variable.
+    const CHILD: &str = "bspot-inspector-fixture";
+    if std::env::args_os().any(|arg| arg == CHILD) {
+      assert_eq!(std::env::var_os("SPOTATUI_DEV_INSPECT").unwrap(), "old");
+      if let Some(dir) = std::env::var_os("BSPOT_DEV_INSPECT") {
+        assert_eq!(dir, "selected");
+      }
+      let (tx, rx) = std::sync::mpsc::channel();
+      let inspector = Inspector::from_env(tx);
+      assert!(Path::new("old/in").is_file(), "deleted the upstream inbox");
+      if std::env::var_os("BSPOT_DEV_INSPECT").is_none() {
+        assert!(inspector.is_none());
+        return;
+      }
+      let inspector = inspector.unwrap();
+      assert!(!Path::new("selected/in").exists());
+      fs::write("selected/in", "715\t0\n").unwrap();
+      let Event::Snapshot(snapshot) = rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
+        panic!("expected a snapshot without input");
+      };
+      assert_eq!(snapshot.id, 715);
+      assert!(snapshot.error.is_none());
+      let buffer = Buffer::empty(Rect::new(0, 0, 1, 1));
+      inspector.write_frame(&snapshot, "Home/Empty", &buffer);
+      return;
+    }
+
+    for enabled in [false, true] {
+      let temp = tempfile::tempdir().unwrap();
+      let old = temp.path().join("old");
+      let selected = temp.path().join("selected");
+      for dir in [&old, &selected] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("in"), "KEEP-INBOX").unwrap();
+        fs::write(dir.join("frame.json"), "KEEP-FRAME").unwrap();
+      }
+      let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+      child
+        .current_dir(temp.path())
+        .args([
+          "--exact",
+          "tui::dev_inspect::tests::only_the_fork_inspector_can_consume_an_inbox",
+          CHILD,
+        ])
+        .env("SPOTATUI_DEV_INSPECT", "old")
+        .env_remove("BSPOT_DEV_INSPECT");
+      if enabled {
+        child.env("BSPOT_DEV_INSPECT", "selected");
+      }
+      let out = child.output().unwrap();
+      let stdout = String::from_utf8_lossy(&out.stdout);
+      assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{stdout}"
+      );
+      assert_eq!(fs::read(old.join("in")).unwrap(), b"KEEP-INBOX");
+      assert_eq!(fs::read(old.join("frame.json")).unwrap(), b"KEEP-FRAME");
+      assert!(!old.join("frame.json.tmp").exists());
+      if enabled {
+        assert!(!selected.join("in").exists());
+        assert!(!selected.join("frame.json.tmp").exists());
+        let frame: Value =
+          serde_json::from_slice(&fs::read(selected.join("frame.json")).unwrap()).unwrap();
+        assert_eq!(frame["id"], 715);
+      }
+    }
+  }
 
   #[test]
   fn a_request_types_named_keys_and_text_after_its_wait() {

@@ -17,7 +17,7 @@ const FILE_VERSION: u32 = 2;
 
 /// Environment override for users who keep their state elsewhere.
 /// Ignored in tests, which pass temporary paths directly.
-pub const PATH_ENV: &str = "SPOTATUI_PLAYLIST_SYNC_PATH";
+pub const PATH_ENV: &str = "BSPOT_PLAYLIST_SYNC_PATH";
 
 fn legacy_file_version() -> u32 {
   1
@@ -86,7 +86,7 @@ impl PlaylistSyncFile {
   }
 }
 
-/// Location of the file: `$SPOTATUI_PLAYLIST_SYNC_PATH` when set, else
+/// Location of the file: `$BSPOT_PLAYLIST_SYNC_PATH` when set, else
 /// `<state dir>/playlist_sync.yml`.
 pub fn default_path() -> Result<PathBuf> {
   default_path_with(
@@ -102,7 +102,7 @@ fn default_path_with(env_value: Option<String>, state_dir: Option<PathBuf>) -> R
   }
   state_dir
     .map(|dir| dir.join(FILE_NAME))
-    .ok_or_else(|| anyhow!("cannot resolve the spotatui state directory"))
+    .ok_or_else(|| anyhow!("cannot resolve the bspot-tui state directory"))
 }
 
 /// Load the file: missing or blank is an empty link list, malformed is an error.
@@ -119,7 +119,7 @@ pub fn load(path: &Path) -> Result<PlaylistSyncFile> {
     .with_context(|| format!("malformed playlist sync file: {}", path.display()))?;
   if file.version > FILE_VERSION {
     return Err(anyhow!(
-      "{} was written by a newer spotatui (file version {})",
+      "{} was written by a newer bspot (file version {})",
       path.display(),
       file.version
     ));

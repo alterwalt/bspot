@@ -614,7 +614,7 @@ mod tests {
       assert!(app.apple_music_state().snapshot.is_none());
       assert_eq!(
         app.status_message(),
-        Some("无法获取“音乐”的状态：没有控制“音乐”的权限。请前往“系统设置” > “隐私与安全” > “自动化”，允许你的终端或 spotatui 控制“音乐”。正在后台重试。"),
+        Some("无法获取“音乐”的状态：没有控制“音乐”的权限。请前往“系统设置” > “隐私与安全” > “自动化”，允许你的终端或 bspot 控制“音乐”。正在后台重试。"),
       );
     }
     tokio::time::sleep(Duration::from_millis(3_000)).await;

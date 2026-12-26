@@ -1,6 +1,6 @@
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
-/// What `spotatui sync` was asked to do.
+/// What `bspot-tui sync` was asked to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyncArgs {
   /// A master playlist name or a link id; `None` runs every link.
@@ -38,7 +38,7 @@ mod tests {
   use super::*;
 
   fn parse(args: &[&str]) -> Result<SyncArgs, clap::Error> {
-    let matches = Command::new("spotatui")
+    let matches = Command::new("bspot-tui")
       .subcommand(sync_subcommand())
       .try_get_matches_from(args)?;
     Ok(sync_args(
@@ -51,14 +51,14 @@ mod tests {
   #[test]
   fn sync_takes_an_optional_link_and_a_dry_run_flag() {
     assert_eq!(
-      parse(&["spotatui", "sync"]).expect("a plain sync parses"),
+      parse(&["bspot-tui", "sync"]).expect("a plain sync parses"),
       SyncArgs {
         link: None,
         dry_run: false,
       }
     );
     assert_eq!(
-      parse(&["spotatui", "sync", "--link", "Late Night", "--dry-run"])
+      parse(&["bspot-tui", "sync", "--link", "Late Night", "--dry-run"])
         .expect("both arguments parse"),
       SyncArgs {
         link: Some("Late Night".to_string()),
@@ -69,6 +69,6 @@ mod tests {
 
   #[test]
   fn sync_rejects_an_unknown_flag() {
-    assert!(parse(&["spotatui", "sync", "--force"]).is_err());
+    assert!(parse(&["bspot-tui", "sync", "--force"]).is_err());
   }
 }

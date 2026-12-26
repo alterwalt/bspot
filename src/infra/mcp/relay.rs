@@ -1,4 +1,4 @@
-//! `spotatui mcp`: the stdio MCP server an agent spawns.
+//! `bspot-tui mcp`: the stdio MCP server an agent spawns.
 //!
 //! Mostly a **line pump** — the real server lives in the TUI process, where
 //! `App` is, and both hops speak the same newline-delimited JSON-RPC framing so
@@ -87,7 +87,7 @@ fn control_rejection(line: &str) -> Option<String> {
     .as_str()?
   {
     "unauthorized" => Some(
-      "spotatui rejected the control token; the control file is stale, so restart spotatui"
+      "bspot rejected the control token; the control file is stale, so restart `bspot-tui`"
         .to_string(),
     ),
     _ => None,
@@ -140,9 +140,9 @@ enum ForwardError {
 /// the batch that may already have been queued.
 fn offline_reason(error: &ForwardError) -> String {
   match error {
-    ForwardError::Unsent(e) => format!("lost the connection to spotatui ({e})"),
+    ForwardError::Unsent(e) => format!("lost the connection to bspot ({e})"),
     ForwardError::Sent(e) => format!(
-      "lost the connection to spotatui after the request was sent ({e}); it may or may not have \
+      "lost the connection to bspot after the request was sent ({e}); it may or may not have \
        been applied, so check the current state before retrying"
     ),
   }
@@ -313,7 +313,7 @@ impl Relay {
       // The reply is the TUI's answer to a handshake the agent already had
       // answered, so it is consumed here rather than forwarded.
       if let Err(e) = send_line(&mut upstream, &handshake).await {
-        self.offline_reason = format!("could not replay the handshake to spotatui ({e})");
+        self.offline_reason = format!("could not replay the handshake to bspot ({e})");
         return false;
       }
       // Deadlined like every other upstream read: a socket that accepts the
@@ -331,7 +331,7 @@ impl Relay {
             return false;
           }
           if !confirms_initialize(&reply, &handshake) {
-            self.offline_reason = "the handshake was answered by something that is not spotatui; \
+            self.offline_reason = "the handshake was answered by something that is not bspot; \
                                    the control file may name a port another process now holds"
               .to_string();
             return false;
@@ -339,13 +339,12 @@ impl Relay {
           upstream.token_checked = true;
         }
         Ok(_) => {
-          self.offline_reason = "spotatui closed the connection during the handshake".to_string();
+          self.offline_reason = "bspot closed the connection during the handshake".to_string();
           return false;
         }
         Err(_) => {
           self.offline_reason =
-            "spotatui did not answer the handshake in time; it may be stopped or wedged"
-              .to_string();
+            "bspot did not answer the handshake in time; it may be stopped or wedged".to_string();
           return false;
         }
       }
@@ -393,11 +392,11 @@ impl Relay {
         Ok(Some(response))
       }
       Ok(Ok(None)) => Err(ForwardError::Sent(anyhow::anyhow!(
-        "spotatui closed the connection"
+        "bspot closed the connection"
       ))),
       Ok(Err(e)) => Err(ForwardError::Sent(e.into())),
       Err(_) => Err(ForwardError::Sent(anyhow::anyhow!(
-        "spotatui did not answer within {}s",
+        "bspot did not answer within {}s",
         response_timeout.as_secs()
       ))),
     }
@@ -437,14 +436,14 @@ async fn connect(locate: &Locate) -> std::result::Result<TcpStream, String> {
   let handshake: Handshake = locate().map_err(|e| {
     // The common cases are "not running" and "mcp_enabled is off"; both look
     // identical from here, so say so rather than guessing.
-    format!("{e} (is spotatui running with behavior.mcp_enabled set?)")
+    format!("{e} (is bspot running with behavior.mcp_enabled set?)")
   })?;
 
   let mut stream = TcpStream::connect(("127.0.0.1", handshake.port))
     .await
     .map_err(|e| {
       format!(
-        "could not connect to spotatui on 127.0.0.1:{} ({e}); the control file may be stale",
+        "could not connect to bspot on 127.0.0.1:{} ({e}); the control file may be stale",
         handshake.port
       )
     })?;
@@ -957,7 +956,7 @@ mod tests {
         "{reply} must not pass as the handshake answer"
       );
       assert!(
-        relay.offline_reason.contains("not spotatui"),
+        relay.offline_reason.contains("not bspot"),
         "{}",
         relay.offline_reason
       );

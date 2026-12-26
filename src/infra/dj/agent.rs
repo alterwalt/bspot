@@ -492,7 +492,7 @@ mod tests {
       std::sync::OnceLock::new();
     STUBS.get_or_init(|| {
       use std::os::unix::fs::PermissionsExt;
-      let dir = std::env::temp_dir().join(format!("spotatui-agent-stubs-{}", std::process::id()));
+      let dir = crate::core::paths::app_state_dir().unwrap().join("agent-stubs");
       std::fs::create_dir_all(&dir).unwrap();
       [
         // Calls a tool, then answers once it can see the result.

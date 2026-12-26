@@ -1,7 +1,7 @@
 //! MCP server: drive spotatui from a coding agent.
 //!
 //! ```text
-//! Claude Code ──stdio(MCP)──> `spotatui mcp` ──loopback TCP──> running TUI
+//! Claude Code ──stdio(MCP)──> `bspot-tui mcp` ──loopback TCP──> running TUI
 //!                            (relay)                          (server + App)
 //! ```
 //!
@@ -15,7 +15,7 @@
 //! * [`executor`] — how a tool call reaches the live player (or reports that it
 //!   cannot)
 //! * [`control`] — the TUI-side listener and its token file
-//! * [`relay`] — the `spotatui mcp` subcommand
+//! * [`relay`] — the `bspot-tui mcp` subcommand
 //!
 //! Written against protocol revision `2026-07-28`, which removed the
 //! `initialize` handshake and made MCP stateless. Because a legacy client

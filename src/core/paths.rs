@@ -5,7 +5,8 @@ use std::{
   path::{Path, PathBuf},
 };
 
-const APP_DIR: &str = "spotatui";
+// An unrelated downloader already owns ~/.config/bspot.
+const APP_DIR: &str = "bspot-tui";
 const FALLBACK_CONFIG_DIR: [&str; 1] = [".config"];
 #[cfg(any(feature = "spotify-session", test))]
 const FALLBACK_CACHE_DIR: [&str; 1] = [".cache"];
@@ -15,29 +16,29 @@ const XDG_CACHE_HOME_ENV: &str = "XDG_CACHE_HOME";
 const XDG_CONFIG_HOME_ENV: &str = "XDG_CONFIG_HOME";
 const XDG_STATE_HOME_ENV: &str = "XDG_STATE_HOME";
 
-/// Resolve spotatui's app config directory.
+/// Resolve bspot's app config directory.
 ///
-/// Uses `$XDG_CONFIG_HOME/spotatui` when XDG_CONFIG_HOME is set to an absolute
-/// path, otherwise preserves the historical `$HOME/.config/spotatui` fallback.
+/// Uses `$XDG_CONFIG_HOME/bspot-tui` when XDG_CONFIG_HOME is set to an absolute
+/// path, otherwise uses the `$HOME/.config/bspot-tui` fallback.
 /// Unit tests always use a process-private temporary directory instead.
 pub(crate) fn app_config_dir() -> Option<PathBuf> {
   app_dir(XDG_CONFIG_HOME_ENV, &FALLBACK_CONFIG_DIR)
 }
 
-/// Resolve spotatui's app cache directory.
+/// Resolve bspot's app cache directory.
 ///
-/// Uses `$XDG_CACHE_HOME/spotatui` when XDG_CACHE_HOME is set to an absolute
-/// path, otherwise falls back to `$HOME/.cache/spotatui`.
+/// Uses `$XDG_CACHE_HOME/bspot-tui` when XDG_CACHE_HOME is set to an absolute
+/// path, otherwise falls back to `$HOME/.cache/bspot-tui`.
 /// Unit tests always use a process-private temporary directory instead.
 #[cfg(any(feature = "spotify-session", test))]
 pub(crate) fn app_cache_dir() -> Option<PathBuf> {
   app_dir(XDG_CACHE_HOME_ENV, &FALLBACK_CACHE_DIR)
 }
 
-/// Resolve spotatui's app state directory.
+/// Resolve bspot's app state directory.
 ///
-/// Uses `$XDG_STATE_HOME/spotatui` when XDG_STATE_HOME is set to an absolute
-/// path, otherwise falls back to `$HOME/.local/state/spotatui`.
+/// Uses `$XDG_STATE_HOME/bspot-tui` when XDG_STATE_HOME is set to an absolute
+/// path, otherwise falls back to `$HOME/.local/state/bspot-tui`.
 /// Unit tests always use a process-private temporary directory instead.
 pub(crate) fn app_state_dir() -> Option<PathBuf> {
   app_dir(XDG_STATE_HOME_ENV, &FALLBACK_STATE_DIR)
@@ -74,16 +75,16 @@ fn test_root() -> &'static Path {
       let parent = {
         // SAFETY: geteuid has no preconditions and does not change process state.
         let uid = unsafe { libc::geteuid() };
-        std::env::temp_dir().join(format!("spotatui-tests-{uid}"))
+        std::env::temp_dir().join(format!("bspot-tui-tests-{uid}"))
       };
       #[cfg(not(unix))]
-      let parent = std::env::temp_dir().join("spotatui-tests");
-      std::fs::create_dir_all(&parent).expect("creating the spotatui test parent");
+      let parent = std::env::temp_dir().join("bspot-tui-tests");
+      std::fs::create_dir_all(&parent).expect("creating the bspot test parent");
       assert!(
         parent.symlink_metadata().unwrap().is_dir(),
-        "the spotatui test parent must be a directory, not a symlink"
+        "the bspot test parent must be a directory, not a symlink"
       );
-      ensure_private_dir(&parent).expect("securing the spotatui test parent");
+      ensure_private_dir(&parent).expect("securing the bspot test parent");
       clean_stale_test_roots(&parent, std::time::SystemTime::now());
       create_test_root(&parent)
     })
@@ -103,14 +104,14 @@ fn create_test_root(parent: &Path) -> TestRoot {
   let dir = tempfile::Builder::new()
     .prefix("run-")
     .tempdir_in(parent)
-    .expect("creating isolated spotatui test directories");
+    .expect("creating isolated bspot test directories");
   let lease = std::fs::OpenOptions::new()
     .read(true)
     .write(true)
     .create_new(true)
     .open(dir.path().join("active.lock"))
-    .expect("creating the spotatui test lease");
-  lease.lock().expect("locking the spotatui test lease");
+    .expect("creating the bspot test lease");
+  lease.lock().expect("locking the bspot test lease");
   TestRoot { _lease: lease, dir }
 }
 
@@ -222,9 +223,9 @@ pub(crate) fn app_log_dir() -> PathBuf {
   DIR.get_or_init(|| log_dir_in(&temp)).clone()
 }
 
-/// `spotatui_logs` when this user owns it, else a fresh one: another account can take that name.
+/// `bspot-tui_logs` when this user owns it, else a fresh one: another account can take that name.
 fn log_dir_in(temp: &Path) -> PathBuf {
-  let shared = temp.join("spotatui_logs");
+  let shared = temp.join("bspot-tui_logs");
   // A symlink first: `ensure_private_dir` follows one and would chmod its target.
   let is_symlink = shared
     .symlink_metadata()
@@ -237,7 +238,7 @@ fn log_dir_in(temp: &Path) -> PathBuf {
   if owned {
     return shared;
   }
-  fresh_private_dir(temp, "spotatui_logs").unwrap_or(shared)
+  fresh_private_dir(temp, "bspot-tui_logs").unwrap_or(shared)
 }
 
 /// A new, uniquely named, owner-only directory under `temp`, or `None` when
@@ -269,7 +270,7 @@ pub(crate) fn fresh_private_dir(temp: &Path, prefix: &str) -> Option<PathBuf> {
 fn format_log_file_name(now: DateTime<Utc>) -> String {
   // Timestamp-only is an acceptable tradeoff of log collision for code simplicity
   // and UX ease of use
-  now.format("spotatui_%Y-%m-%d_%H-%M-%SZ.log").to_string()
+  now.format("bspot_%Y-%m-%d_%H-%M-%SZ.log").to_string()
 }
 
 /// Path of this process's log file. Callers on both the writing side
@@ -344,7 +345,7 @@ mod tests {
     let uid = root.metadata().unwrap().uid();
     assert_eq!(
       parent,
-      std::env::temp_dir().join(format!("spotatui-tests-{uid}"))
+      std::env::temp_dir().join(format!("bspot-tui-tests-{uid}"))
     );
     let metadata = parent.symlink_metadata().unwrap();
     assert!(metadata.is_dir());
@@ -369,7 +370,7 @@ mod tests {
       ]
     })
     .flatten()
-    .chain([std::env::temp_dir().join("spotatui_logs")])
+    .chain([std::env::temp_dir().join("bspot-tui_logs")])
     .map(|dir| dir.canonicalize().unwrap_or(dir))
     .collect();
     let root = test_root().canonicalize().unwrap();
@@ -467,15 +468,15 @@ mod tests {
   #[test]
   fn an_owned_log_dir_keeps_the_shared_name() {
     let temp = tempfile::tempdir().unwrap();
-    assert_eq!(log_dir_in(temp.path()), temp.path().join("spotatui_logs"));
+    assert_eq!(log_dir_in(temp.path()), temp.path().join("bspot-tui_logs"));
   }
 
   #[test]
   fn a_log_dir_name_that_is_taken_falls_back_to_a_fresh_dir() {
     let temp = tempfile::tempdir().unwrap();
-    std::fs::write(temp.path().join("spotatui_logs"), b"").unwrap();
+    std::fs::write(temp.path().join("bspot-tui_logs"), b"").unwrap();
     let dir = log_dir_in(temp.path());
-    assert_ne!(dir, temp.path().join("spotatui_logs"));
+    assert_ne!(dir, temp.path().join("bspot-tui_logs"));
     assert!(dir.is_dir());
   }
 
@@ -487,19 +488,44 @@ mod tests {
     let target = temp.path().join("target");
     std::fs::create_dir(&target).unwrap();
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::os::unix::fs::symlink(&target, temp.path().join("spotatui_logs")).unwrap();
+    std::os::unix::fs::symlink(&target, temp.path().join("bspot-tui_logs")).unwrap();
     let dir = log_dir_in(temp.path());
-    assert_ne!(dir, temp.path().join("spotatui_logs"));
+    assert_ne!(dir, temp.path().join("bspot-tui_logs"));
     let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o755);
   }
 
   fn test_home() -> PathBuf {
-    std::env::temp_dir().join("spotatui-home-alice")
+    test_root().join("home-alice")
   }
 
   fn test_xdg_home(name: &str) -> PathBuf {
     std::env::temp_dir().join(name)
+  }
+
+  #[test]
+  fn private_state_overrides_use_only_the_fork_namespace() {
+    assert_eq!(
+      crate::core::persisted_playback::PATH_ENV,
+      "BSPOT_LAST_SESSION_PATH"
+    );
+    assert_eq!(
+      crate::core::playlist_sync::store::PATH_ENV,
+      "BSPOT_PLAYLIST_SYNC_PATH"
+    );
+    #[cfg(feature = "youtube")]
+    assert_eq!(
+      crate::infra::youtube::playlists::PATH_ENV,
+      "BSPOT_YOUTUBE_PLAYLISTS_PATH"
+    );
+  }
+
+  #[test]
+  fn fork_paths_do_not_share_the_upstream_or_downloader_directory() {
+    let root = test_xdg_home("fork-config");
+    let expected = root.join("bspot-tui");
+    let path = app_dir_from(Some(root.into_os_string()), None, &FALLBACK_CONFIG_DIR);
+    assert_eq!(path, Some(expected));
   }
 
   #[test]
@@ -593,7 +619,7 @@ mod tests {
     // - %m (month = 11) vs %M (minute = 45)
     // - Missing %S (seconds = 59)
     // - Missing 'Z' UTC indicator
-    assert_eq!(filename, "spotatui_2026-11-20_14-45-59Z.log");
+    assert_eq!(filename, "bspot_2026-11-20_14-45-59Z.log");
   }
 
   #[test]
@@ -606,12 +632,12 @@ mod tests {
 
     // Verify basic structure
     let file_name = path1.file_name().unwrap().to_str().unwrap();
-    assert!(file_name.starts_with("spotatui_"));
+    assert!(file_name.starts_with("bspot_"));
     assert!(file_name.ends_with(".log"));
 
     // Verify the timestamp portion actually parses cleanly back to UTC
     let date_part = file_name
-      .strip_prefix("spotatui_")
+      .strip_prefix("bspot_")
       .unwrap()
       .strip_suffix(".log")
       .unwrap();

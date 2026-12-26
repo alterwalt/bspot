@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+printf '%s\n' 'No bspot release installer. Build from this checkout: cargo build --locked --bin bspot-tui --features cover-art' >&2
+exit 1
+
+# Inherited upstream installer (disabled).
 # spotatui installer for macOS, Linux, and WSL.
 #
 #   curl -fsSL https://spotatui.com/install.sh | bash

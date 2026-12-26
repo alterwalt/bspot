@@ -103,7 +103,7 @@ mod tests {
   #[test]
   fn a_saved_key_reads_back_and_a_blank_one_removes_the_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("spotatui").join("soloist_credentials.yml");
+    let path = dir.path().join("bspot-tui").join("soloist_credentials.yml");
     save_key(&path, " k: ey ").unwrap();
     assert_eq!(read_saved(&path).as_deref(), Some("k: ey"));
     save_key(&path, "").unwrap();

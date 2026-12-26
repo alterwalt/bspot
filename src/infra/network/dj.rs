@@ -1049,7 +1049,7 @@ impl Network {
       // for a row that can never play.
       if let Some(feature) = crate::core::queue::missing_source_feature(uri) {
         report.unresolved.push(format!(
-          "{uri} (this spotatui was built without the `{feature}` feature)"
+          "{uri} (this bspot was built without the `{feature}` feature)"
         ));
         continue;
       }
@@ -2282,7 +2282,7 @@ mod in_tui {
           Language::En,
           [
             "DJ auto-queue stopped after 5 failed refills. DJ error (agent CLI): usage limit reached. Re-enable auto-queue to try again.",
-            "DJ auto-queue stopped after 5 failed refills. spotatui has no Spotify session, so the catalogue is unavailable. Log in from the spotatui UI, then try again. Re-enable auto-queue to try again.",
+            "DJ auto-queue stopped after 5 failed refills. bspot has no Spotify session, so the catalogue is unavailable. Log in from the bspot UI, then try again. Re-enable auto-queue to try again.",
             "DJ auto-queue stopped after 5 failed refills. No tracks were queued. Re-enable auto-queue to try again.",
           ],
         ),
@@ -2290,7 +2290,7 @@ mod in_tui {
           Language::ZhHans,
           [
             "DJ 自动补充队列连续 5 次失败，已关闭。DJ 错误（agent CLI）：usage limit reached。请重新开启自动补充队列以重试。",
-            "DJ 自动补充队列连续 5 次失败，已关闭。spotatui 尚未登录 Spotify，无法访问曲库。请在 spotatui 界面中登录后重试。请重新开启自动补充队列以重试。",
+            "DJ 自动补充队列连续 5 次失败，已关闭。bspot 尚未登录 Spotify，无法访问曲库。请在 bspot 界面中登录后重试。请重新开启自动补充队列以重试。",
             "DJ 自动补充队列连续 5 次失败，已关闭。这次未加入任何曲目。请重新开启自动补充队列以重试。",
           ],
         ),
@@ -2298,7 +2298,7 @@ mod in_tui {
           Language::ZhHant,
           [
             "DJ 自動補充佇列連續 5 次失敗，已關閉。DJ 錯誤（agent CLI）：usage limit reached。請重新開啟自動補充佇列以重試。",
-            "DJ 自動補充佇列連續 5 次失敗，已關閉。spotatui 尚未登入 Spotify，無法存取曲庫。請在 spotatui 介面中登入後重試。請重新開啟自動補充佇列以重試。",
+            "DJ 自動補充佇列連續 5 次失敗，已關閉。bspot 尚未登入 Spotify，無法存取曲庫。請在 bspot 介面中登入後重試。請重新開啟自動補充佇列以重試。",
             "DJ 自動補充佇列連續 5 次失敗，已關閉。這次未加入任何曲目。請重新開啟自動補充佇列以重試。",
           ],
         ),
@@ -2354,7 +2354,7 @@ mod in_tui {
       STUB
         .get_or_init(|| {
           let dir =
-            std::env::temp_dir().join(format!("spotatui-turn-stub-{}", std::process::id()));
+            crate::core::paths::app_state_dir().unwrap().join("turn-stub");
           std::fs::create_dir_all(&dir).unwrap();
           let path = dir.join("say-only");
           std::fs::write(
@@ -2551,7 +2551,7 @@ mod in_tui {
         let app = Arc::clone(&service.app);
         let seq = {
           let mut app = app.lock().await;
-          app.user_config.behavior.ytdlp_path = Some("/nonexistent/spotatui-test/yt-dlp".into());
+          app.user_config.behavior.ytdlp_path = Some("/nonexistent/bspot-tui-test/yt-dlp".into());
           app.dj.auto_queue = true;
           app.dj.begin_turn(TurnKind::Refill)
         };

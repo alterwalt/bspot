@@ -388,7 +388,7 @@ pub fn models_for(row: &BackendOption, behavior: &BehaviorConfig) -> (Vec<ModelO
       vec![ModelOption {
         value: None,
         label: "Keep this command as it is".to_string(),
-        note: "spotatui adds no model flag to a command it does not own".to_string(),
+        note: "bspot adds no model flag to a command it does not own".to_string(),
         custom: false,
       }],
       0,
@@ -887,10 +887,9 @@ mod tests {
   #[cfg(unix)]
   fn dir_containing(name: &str, mode: u32) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!(
-      "spotatui-dj-detect-{}-{name}-{mode:o}",
-      std::process::id()
-    ));
+    let dir = crate::core::paths::app_state_dir()
+      .unwrap()
+      .join(format!("dj-detect-{name}-{mode:o}"));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     std::fs::write(&path, "#!/bin/sh\ntrue\n").unwrap();

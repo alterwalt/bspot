@@ -55,9 +55,9 @@ pub enum MprisCommand {
   Stopped,
 }
 
-/// Object-path prefix of the track ids spotatui publishes. `/org/mpris` is
+/// Object-path prefix of the track ids bspot publishes. `/org/mpris` is
 /// reserved by the specification.
-const TRACK_ID_PREFIX: &str = "/org/spotatui/track/";
+const TRACK_ID_PREFIX: &str = "/org/bspot/track/";
 
 /// The `mpris:trackid` for a track: a D-Bus object path derived from its
 /// metadata, so every path that publishes the same track (the native player's
@@ -116,7 +116,7 @@ pub struct MprisManager {
 impl MprisManager {
   /// Create and start the MPRIS server
   ///
-  /// Registers spotatui as `org.mpris.MediaPlayer2.spotatui` on D-Bus
+  /// Registers bspot as `org.mpris.MediaPlayer2.bspot` on D-Bus
   /// The MPRIS server runs in a dedicated thread with its own runtime
   /// because player.run() returns a !Send future that requires LocalSet
   pub fn new() -> Result<Self> {
@@ -134,9 +134,9 @@ impl MprisManager {
       let local = tokio::task::LocalSet::new();
       local.block_on(&rt, async move {
         // Build the MPRIS player
-        let player = match Player::builder("spotatui")
-          .identity("spotatui")
-          .desktop_entry("spotatui")
+        let player = match Player::builder("bspot")
+          .identity("bspot")
+          .desktop_entry("bspot-tui")
           .can_play(true)
           .can_pause(true)
           .can_go_next(true)
@@ -411,7 +411,7 @@ mod tests {
   fn the_id_is_a_valid_track_id_outside_the_reserved_mpris_namespace() {
     let path = track_object_path("Ünïcödé / title?", &artists(&["A", "B"]), "", 0);
     assert!(TrackId::try_from(path.as_str()).is_ok(), "{path}");
-    assert!(path.starts_with(TRACK_ID_PREFIX));
+    assert!(path.starts_with("/org/bspot/track/"));
     assert!(!path.starts_with("/org/mpris"));
   }
 

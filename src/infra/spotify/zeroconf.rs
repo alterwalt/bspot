@@ -118,7 +118,7 @@ pub async fn log_in(session: &SpotifySession, url: &str) -> anyhow::Result<()> {
     ("clientKey", &BASE64.encode(client_key)),
     ("tokenType", token_type),
     ("loginId", &login_id),
-    ("deviceName", "spotatui"),
+    ("deviceName", "bspot"),
     ("deviceId", &own_id),
     ("version", VERSION),
   ];

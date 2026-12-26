@@ -37,7 +37,7 @@ pub(super) fn build_clap_app() -> ClapApp {
     .override_usage("Press `?` while running the app to see keybindings")
     .before_help(BANNER)
     .after_help(
-      "The Spotify login is cached in the spotatui cache directory (use --reconfigure-auth to log in again)",
+      "The Spotify login is cached in the bspot-tui cache directory (use --reconfigure-auth to log in again)",
     )
     .arg(
       Arg::new("tick-rate")
@@ -88,7 +88,7 @@ screens more often and cost more CPU. Animation-heavy views keep their separate 
         .action(clap::ArgAction::SetTrue)
         .help("Enable verbose debug logging for bug reports (also SPOTATUI_LOG=debug)")
         .long_help(
-          "Enable verbose debug logging for spotatui and the native streaming crates it embeds \
+          "Enable verbose debug logging for bspot and the native streaming crates it embeds \
 (equivalent to SPOTATUI_LOG=debug). At this level the log records identifying details such as \
 your Spotify user id and playlist ids. SPOTATUI_LOG=trace goes further and adds raw audio packet \
 activity and full API response bodies, which include your country. Access \
@@ -161,18 +161,18 @@ fn add_self_update_cli(clap_app: ClapApp) -> ClapApp {
         .short('U')
         .long("no-update")
         .action(clap::ArgAction::SetTrue)
-        .help("Skip the automatic update check on startup"),
+        .help("Accepted for compatibility. Source builds skip automatic updates."),
     )
     .subcommand(
       ClapApp::new("update")
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Check for and install updates")
+        .about("Show how to update a source build")
         .arg(
           Arg::new("install")
             .short('i')
             .long("install")
             .action(clap::ArgAction::SetTrue)
-            .help("Install the update if available"),
+            .help("Unavailable in this source build. Rebuild from the fork."),
         ),
     )
 }
@@ -210,7 +210,8 @@ pub(super) async fn handle_self_update_command(_matches: &ArgMatches) -> Result<
 /// finished.
 #[cfg(feature = "self-update")]
 pub(super) async fn run_auto_update(skip: bool, user_config: &UserConfig) -> Option<String> {
-  if skip
+  if !cli::RELEASE_UPDATES_ENABLED
+    || skip
     || std::env::var_os("SPOTATUI_SKIP_UPDATE").is_some()
     || user_config.behavior.disable_auto_update
   {
@@ -243,7 +244,7 @@ pub(super) async fn run_auto_update(skip: bool, user_config: &UserConfig) -> Opt
       secs_remaining,
     }) => {
       println!(
-        "Update v{} detected — will install in {}. Run `spotatui update --install` to update now.",
+        "Update v{} detected — will install in {}. Run `bspot-tui update --install` to update now.",
         version,
         crate::core::user_config::format_update_delay_secs(secs_remaining)
       );
@@ -294,7 +295,7 @@ pub(super) fn restart_after_update(
     Ok(exit_status) => std::process::exit(exit_status.code().unwrap_or(0)),
     Err(e) => {
       eprintln!("Failed to restart after update: {}", e);
-      eprintln!("Please restart spotatui manually.");
+      eprintln!("Please restart bspot manually.");
       std::process::exit(1);
     }
   }
@@ -303,6 +304,22 @@ pub(super) fn restart_after_update(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(feature = "self-update")]
+  #[tokio::test]
+  async fn startup_skips_even_a_configured_deferred_update() {
+    let mut config = UserConfig::new();
+    config.behavior.disable_auto_update = false;
+    config.behavior.auto_update_delay = "1h".into();
+    assert!(run_auto_update(false, &config).await.is_none());
+  }
+
+  #[test]
+  fn cli_uses_the_fork_name() {
+    let mut cli = build_clap_app();
+    assert_eq!(cli.get_name(), "bspot-tui");
+    assert!(cli.render_long_help().to_string().contains("bspot-tui"));
+  }
 
   /// `--debug` is the flag every bug report in issue #566 is going to be asked
   /// for, and the help text is the only place a user learns that the log can
@@ -313,18 +330,18 @@ mod tests {
     let app = build_clap_app();
     let matches = app
       .clone()
-      .try_get_matches_from(["spotatui", "--debug"])
+      .try_get_matches_from(["bspot-tui", "--debug"])
       .expect("--debug must parse");
     assert!(matches.get_flag("debug"));
 
     let matches = app
-      .try_get_matches_from(["spotatui"])
+      .try_get_matches_from(["bspot-tui"])
       .expect("no args must parse");
     assert!(!matches.get_flag("debug"));
   }
 
   /// `--debug` needs `global(true)` to parse after a subcommand
-  /// (`spotatui playback --status --debug`), not just before one. `run_cli`
+  /// (`bspot-tui playback --status --debug`), not just before one. `run_cli`
   /// reads it off the root `ArgMatches` (`matches.get_flag("debug")` in
   /// `runtime/mod.rs`), and clap copies a global flag's value back up to
   /// every parent level it was propagated through, so that read keeps working
@@ -332,7 +349,7 @@ mod tests {
   #[test]
   fn debug_flag_parses_after_a_subcommand() {
     let matches = build_clap_app()
-      .try_get_matches_from(["spotatui", "playback", "--status", "--debug"])
+      .try_get_matches_from(["bspot-tui", "playback", "--status", "--debug"])
       .expect("--debug after a subcommand must parse");
     assert!(matches.get_flag("debug"));
   }
@@ -360,7 +377,7 @@ mod tests {
   fn tick_rate_flag_rejects_invalid_values() {
     for bad in ["fast", "250ms", "1.5", "-5"] {
       let err = build_clap_app()
-        .try_get_matches_from(["spotatui", &format!("--tick-rate={bad}")])
+        .try_get_matches_from(["bspot-tui", &format!("--tick-rate={bad}")])
         .expect_err("invalid tick-rate must be rejected at parse time");
       assert!(
         err.to_string().contains("tick-rate"),
@@ -374,7 +391,7 @@ mod tests {
     // The 1..=999 range check stays in `bootstrap.rs`, shared with `config.yml`
     // loading, so an out-of-range value must still parse here and reach boot.
     let matches = build_clap_app()
-      .try_get_matches_from(["spotatui", "-t", "5000"])
+      .try_get_matches_from(["bspot-tui", "-t", "5000"])
       .expect("out-of-range tick-rate must parse; the range check lives in bootstrap");
     assert_eq!(boot_options(&matches).tick_rate, Some(5000));
   }
@@ -382,7 +399,7 @@ mod tests {
   #[test]
   fn completions_accepts_powershell() {
     let matches = build_clap_app()
-      .try_get_matches_from(["spotatui", "--completions", "powershell"])
+      .try_get_matches_from(["bspot-tui", "--completions", "powershell"])
       .unwrap();
     assert_eq!(
       matches.get_one::<String>("completions").map(String::as_str),
@@ -393,7 +410,7 @@ mod tests {
   #[test]
   fn completions_still_accepts_the_old_power_shell_spelling() {
     let matches = build_clap_app()
-      .try_get_matches_from(["spotatui", "--completions", "power-shell"])
+      .try_get_matches_from(["bspot-tui", "--completions", "power-shell"])
       .unwrap();
     assert_eq!(
       matches.get_one::<String>("completions").map(String::as_str),
@@ -404,7 +421,7 @@ mod tests {
   #[test]
   fn completions_rejects_an_unknown_shell() {
     assert!(build_clap_app()
-      .try_get_matches_from(["spotatui", "--completions", "nushell"])
+      .try_get_matches_from(["bspot-tui", "--completions", "nushell"])
       .is_err());
   }
 
@@ -412,7 +429,7 @@ mod tests {
   fn boot_options_carry_the_launch_flags() {
     let matches = build_clap_app()
       .try_get_matches_from([
-        "spotatui",
+        "bspot-tui",
         "-c",
         "x.yml",
         "-t",
@@ -431,14 +448,14 @@ mod tests {
     assert!(!options.no_update);
 
     let matches = build_clap_app()
-      .try_get_matches_from(["spotatui", "sync"])
+      .try_get_matches_from(["bspot-tui", "sync"])
       .unwrap();
     assert_eq!(boot_options(&matches).subcommand.as_deref(), Some("sync"));
 
     #[cfg(feature = "self-update")]
     {
       let matches = build_clap_app()
-        .try_get_matches_from(["spotatui", "-U"])
+        .try_get_matches_from(["bspot-tui", "-U"])
         .unwrap();
       assert!(boot_options(&matches).no_update);
     }

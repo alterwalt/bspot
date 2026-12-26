@@ -1,13 +1,13 @@
-//! `spotatui mcp status`: a safe, machine-checkable probe of the MCP setup.
+//! `bspot-tui mcp status`: a safe, machine-checkable probe of the MCP setup.
 //!
-//! This exists because of a trap. `spotatui mcp` **is the server** — it reads
+//! This exists because of a trap. `bspot-tui mcp` **is the server** — it reads
 //! JSON-RPC from stdin and blocks forever. An AI agent told to "test the MCP
 //! server" will run it, hang, and eventually be killed, having learned nothing.
 //! `status` gives the agent something it can actually run: it checks each step of
 //! the setup, prints one line per check, and sets a **non-zero exit code** when
 //! the setup is not ready.
 //!
-//! Used by `docs/mcp-setup.md`, which is written for an agent to follow.
+//! See `docs/cli.md#mcp` for the source build.
 
 use super::control::{self, Handshake};
 use super::protocol as proto;
@@ -54,7 +54,7 @@ pub async fn run(as_json: bool) -> (String, i32) {
   checks.push(Check::pass(
     "binary",
     format!(
-      "spotatui {} with the mcp-server feature",
+      "bspot-tui {} with the mcp-server feature",
       proto::SERVER_VERSION
     ),
   ));
@@ -76,15 +76,15 @@ pub async fn run(as_json: bool) -> (String, i32) {
     Err(e) => checks.push(Check::fail(
       "control-file",
       format!(
-        "{e}. Start spotatui and set `behavior.mcp_enabled: true` in {}, then restart it.",
+        "{e}. Set `behavior.mcp_enabled: true` in {}, then restart `bspot-tui`.",
         // The resolved path, not a hard-coded `~/.config`: with an absolute
         // XDG_CONFIG_HOME the agent would otherwise be sent to edit a file
-        // spotatui never reads, and this check would keep failing.
+        // bspot never reads, and this check would keep failing.
         control::handshake_path()
           .ok()
           .and_then(|path| path.parent().map(|dir| dir.join("config.yml")))
           .map(|path| path.display().to_string())
-          .unwrap_or_else(|| "the spotatui config directory".into())
+          .unwrap_or_else(|| "the bspot-tui config directory".into())
       ),
     )),
   }
@@ -99,7 +99,7 @@ pub async fn run(as_json: bool) -> (String, i32) {
       )),
       Err(e) => checks.push(Check::fail(
         "connection",
-        format!("{e}. The control file may be stale — restart spotatui."),
+        format!("{e}. The control file may be stale — restart `bspot-tui`."),
       )),
     }
   }
@@ -123,7 +123,7 @@ fn render_json(checks: &[Check], ready: bool) -> String {
       "ok": check.ok,
       "detail": check.detail,
     })).collect::<Vec<_>>(),
-    "register_command": "claude mcp add spotatui -- spotatui mcp",
+    "register_command": "claude mcp add bspot -- bspot-tui mcp",
   });
   serde_json::to_string_pretty(&payload).unwrap_or_default()
 }
@@ -143,10 +143,10 @@ fn render_text(checks: &[Check], ready: bool) -> String {
   lines.push(String::new());
   if ready {
     lines.push("MCP is ready. Register it with your client, e.g.:".into());
-    lines.push("  claude mcp add spotatui -- spotatui mcp".into());
+    lines.push("  claude mcp add bspot -- bspot-tui mcp".into());
   } else {
     lines.push("MCP is not ready yet — see the failing check(s) above.".into());
-    lines.push("Full instructions: docs/mcp-setup.md".into());
+    lines.push("Full instructions: docs/cli.md#mcp".into());
   }
   lines.join("\n")
 }
@@ -215,13 +215,13 @@ mod tests {
   fn text_report_ends_with_the_register_hint_when_ready() {
     let checks = vec![Check::pass(
       "binary",
-      "spotatui with the mcp-server feature",
+      "bspot-tui with the mcp-server feature",
     )];
     let report = render_text(&checks, true);
     assert!(report.starts_with("ok   binary"), "{report}");
     assert!(
       report.ends_with(
-        "\n\nMCP is ready. Register it with your client, e.g.:\n  claude mcp add spotatui -- spotatui mcp"
+        "\n\nMCP is ready. Register it with your client, e.g.:\n  claude mcp add bspot -- bspot-tui mcp"
       ),
       "{report}"
     );
@@ -236,7 +236,7 @@ mod tests {
     let report = render_text(&checks, false);
     assert!(report.contains("FAIL control-file"), "{report}");
     assert!(
-      report.ends_with("Full instructions: docs/mcp-setup.md"),
+      report.ends_with("Full instructions: docs/cli.md#mcp"),
       "{report}"
     );
   }
@@ -247,6 +247,10 @@ mod tests {
     let report = render_json(&checks, false);
     let value: serde_json::Value = serde_json::from_str(&report).unwrap();
     assert_eq!(value["ready"], false);
+    assert_eq!(
+      value["register_command"],
+      "claude mcp add bspot -- bspot-tui mcp"
+    );
     assert_eq!(value["checks"][0]["name"], "control-file");
     assert_eq!(value["checks"][0]["ok"], false);
     assert_eq!(value["checks"][0]["detail"], "missing");

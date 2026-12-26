@@ -220,7 +220,7 @@ pub const EN: PopupStrings = PopupStrings {
   community_choice: "Keep it pinned, or hide it (you can re-enable it later in Settings).",
   community_controls: "[Enter] keep   [h] hide   (Esc keeps it)",
   community_title: " Community Playlist ",
-  exit_question: "Exit spotatui?",
+  exit_question: "Exit bspot?",
   exit_yes_no: "Press Y for Yes or N for No",
   exit_controls: "[ENTER = Yes, ESC = No]",
   exit_title: " Confirm Exit ",
@@ -281,7 +281,7 @@ pub const EN: PopupStrings = PopupStrings {
   unknown_artist: "Unknown",
   create_results_title: "Results (Enter to add)",
   added_tracks_title_template: "Added ({count}) — d=remove, Enter=create",
-  soloist_pair_title: "Pair spotatui with Spotify",
+  soloist_pair_title: "Pair bspot with Spotify",
   soloist_pair_open: "1. Open Spotify on a computer on this network.",
   soloist_pair_pick_template: "2. In its device menu, pick '{name}'.",
   soloist_pair_waiting: "Waiting for Spotify…",
@@ -370,7 +370,7 @@ pub const ZH_HANS: PopupStrings = PopupStrings {
   community_choice: "保留置顶或隐藏（之后可在设置中重新启用）。",
   community_controls: "[Enter] 保留   [h] 隐藏   （Esc 保留）",
   community_title: " 社区播放列表 ",
-  exit_question: "退出 spotatui？",
+  exit_question: "退出 bspot？",
   exit_yes_no: "按 Y 确认，按 N 取消",
   exit_controls: "[ENTER = 确认，ESC = 取消]",
   exit_title: " 确认退出 ",
@@ -442,7 +442,7 @@ pub const ZH_HANS: PopupStrings = PopupStrings {
   soloist_pair_close: "关闭",
   soloist_pair_open: "1. 在同一网络的电脑上打开 Spotify。",
   soloist_pair_pick_template: "2. 在它的设备菜单中选择“{name}”。",
-  soloist_pair_title: "将 spotatui 与 Spotify 配对",
+  soloist_pair_title: "将 bspot 与 Spotify 配对",
   soloist_pair_waiting: "正在等待 Spotify…",
   ..EN
 };
@@ -521,7 +521,7 @@ pub const ZH_HANT: PopupStrings = PopupStrings {
   community_choice: "保留置頂或隱藏（之後可在設定中重新啟用）。",
   community_controls: "[Enter] 保留   [h] 隱藏   （Esc 保留）",
   community_title: " 社群播放清單 ",
-  exit_question: "結束 spotatui？",
+  exit_question: "結束 bspot？",
   exit_yes_no: "按 Y 確認，按 N 取消",
   exit_controls: "[ENTER = 確認，ESC = 取消]",
   exit_title: " 確認結束 ",
@@ -593,7 +593,7 @@ pub const ZH_HANT: PopupStrings = PopupStrings {
   soloist_pair_close: "關閉",
   soloist_pair_open: "1. 在同一網路的電腦上開啟 Spotify。",
   soloist_pair_pick_template: "2. 在它的裝置選單中選擇「{name}」。",
-  soloist_pair_title: "將 spotatui 與 Spotify 配對",
+  soloist_pair_title: "將 bspot 與 Spotify 配對",
   soloist_pair_waiting: "正在等待 Spotify…",
   ..EN
 };

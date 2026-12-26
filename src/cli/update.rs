@@ -39,6 +39,9 @@ pub enum UpdateOutcome {
 /// Returns Some(UpdateInfo) if an update is available, None if up to date
 #[allow(dead_code)]
 pub fn check_for_update_silent() -> Option<UpdateInfo> {
+  if !super::RELEASE_UPDATES_ENABLED {
+    return None;
+  }
   // ============ TESTING: Uncomment below to simulate update ============
   // return Some(UpdateInfo {
   //   current_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -49,9 +52,9 @@ pub fn check_for_update_silent() -> Option<UpdateInfo> {
   let current_version = cargo_crate_version!();
 
   let status = self_update::backends::github::Update::configure()
-    .repo_owner("LargeModGames")
+    .repo_owner("alterwalt")
     .repo_name("spotatui")
-    .bin_name("spotatui")
+    .bin_name("bspot-tui")
     .current_version(current_version)
     .build()
     .ok()?;
@@ -74,10 +77,10 @@ fn current_asset_name() -> Option<String> {
   asset_name(std::env::consts::OS, std::env::consts::ARCH)
 }
 
-/// The archive cd.yml publishes for (OS, arch), named after its `artifact_prefix` matrix.
+/// Reserved fork archive names, distinct from the upstream cd.yml artifacts.
 fn asset_name(os: &str, arch: &str) -> Option<String> {
   let ext = if os == "windows" { "zip" } else { "tar.gz" };
-  platform_prefix(os, arch).map(|prefix| format!("spotatui-{prefix}.{ext}"))
+  platform_prefix(os, arch).map(|prefix| format!("bspot-tui-{prefix}.{ext}"))
 }
 
 /// Maps (OS, arch) to the release artifact prefix published by cd.yml; must
@@ -122,9 +125,9 @@ fn pinned_updater(
     current_asset_name().ok_or_else(|| anyhow!("unsupported platform, cannot update"))?;
   Ok(
     self_update::backends::github::Update::configure()
-      .repo_owner("LargeModGames")
+      .repo_owner("alterwalt")
       .repo_name("spotatui")
-      .bin_name("spotatui")
+      .bin_name("bspot-tui")
       .show_download_progress(interactive)
       .no_confirm(!interactive)
       .current_version(current_version)
@@ -149,12 +152,15 @@ fn status_to_outcome(status: self_update::VersionStatus) -> UpdateOutcome {
 /// a new version was detected but the delay hasn't elapsed yet, Ok(UpdateOutcome::UpToDate)
 /// if already current, or Err on failure.
 pub fn install_update_silent(delay_secs: u64) -> Result<UpdateOutcome> {
+  if !super::RELEASE_UPDATES_ENABLED {
+    return Ok(UpdateOutcome::UpToDate);
+  }
   let current_version = cargo_crate_version!();
 
   let status = self_update::backends::github::Update::configure()
-    .repo_owner("LargeModGames")
+    .repo_owner("alterwalt")
     .repo_name("spotatui")
-    .bin_name("spotatui")
+    .bin_name("bspot-tui")
     .show_download_progress(false)
     .no_confirm(true)
     .current_version(current_version)
@@ -239,15 +245,20 @@ pub fn install_update_silent(delay_secs: u64) -> Result<UpdateOutcome> {
 
 /// Check for updates and optionally install the latest version
 pub fn check_for_update(do_update: bool) -> Result<()> {
+  if !super::RELEASE_UPDATES_ENABLED {
+    return Err(anyhow!(
+      "Rebuild bspot from source in the fork checkout: `cargo build --locked --bin bspot-tui --features cover-art` (use your usual features)."
+    ));
+  }
   let current_version = cargo_crate_version!();
 
   println!("Current version: v{}", current_version);
   println!("Checking for updates...");
 
   let status = self_update::backends::github::Update::configure()
-    .repo_owner("LargeModGames")
+    .repo_owner("alterwalt")
     .repo_name("spotatui")
-    .bin_name("spotatui")
+    .bin_name("bspot-tui")
     .show_download_progress(true)
     .current_version(current_version)
     .no_confirm(false)
@@ -272,14 +283,14 @@ pub fn check_for_update(do_update: bool) -> Result<()> {
     match result {
       self_update::VersionStatus::Updated(v) => {
         println!("✓ Successfully updated to v{}!", v);
-        println!("\nPlease restart spotatui to use the new version.");
+        println!("\nPlease restart bspot to use the new version.");
       }
       _ => {
         println!("✓ Already up to date!");
       }
     }
   } else {
-    println!("\nRun `spotatui update --install` to install the update.");
+    println!("\nRun `bspot-tui update --install` to install the update.");
   }
 
   Ok(())
@@ -288,6 +299,24 @@ pub fn check_for_update(do_update: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
   use super::{asset_name, is_newer, platform_prefix};
+
+  #[test]
+  fn source_builds_skip_network_updates() {
+    assert!(super::check_for_update_silent().is_none());
+    for delay in [0, 3600] {
+      assert!(matches!(
+        super::install_update_silent(delay),
+        Ok(super::UpdateOutcome::UpToDate)
+      ));
+    }
+    for install in [false, true] {
+      let error = super::check_for_update(install).unwrap_err();
+      assert!(error
+        .to_string()
+        .contains("cargo build --locked --bin bspot-tui"));
+    }
+  }
+
   #[test]
   fn an_rc_or_dev_build_ahead_of_the_latest_release_is_not_downgraded() {
     assert!(is_newer("0.45.0", "0.46.0"));
@@ -313,13 +342,13 @@ mod tests {
   }
 
   #[test]
-  fn every_release_target_names_the_archive_cd_publishes() {
+  fn disabled_updater_never_names_an_upstream_archive() {
     for (os, arch, name) in [
-      ("linux", "x86_64", "spotatui-linux-x86_64.tar.gz"),
-      ("linux", "aarch64", "spotatui-linux-aarch64.tar.gz"),
-      ("macos", "x86_64", "spotatui-macos-x86_64.tar.gz"),
-      ("macos", "aarch64", "spotatui-macos-aarch64.tar.gz"),
-      ("windows", "x86_64", "spotatui-windows-x86_64.zip"),
+      ("linux", "x86_64", "bspot-tui-linux-x86_64.tar.gz"),
+      ("linux", "aarch64", "bspot-tui-linux-aarch64.tar.gz"),
+      ("macos", "x86_64", "bspot-tui-macos-x86_64.tar.gz"),
+      ("macos", "aarch64", "bspot-tui-macos-aarch64.tar.gz"),
+      ("windows", "x86_64", "bspot-tui-windows-x86_64.zip"),
     ] {
       assert_eq!(asset_name(os, arch).as_deref(), Some(name), "{os}/{arch}");
     }

@@ -39,7 +39,7 @@ pub(super) fn install_api(
       let n = n as u32;
       if n > plugin_api::API_VERSION {
         return Err(mlua::Error::RuntimeError(format!(
-          "requires spotatui scripting API v{n} (this build provides v{}); update spotatui to use this plugin",
+          "requires spotatui scripting API v{n} (this build provides v{}); rebuild bspot from source with a compatible API",
           plugin_api::API_VERSION
         )));
       }

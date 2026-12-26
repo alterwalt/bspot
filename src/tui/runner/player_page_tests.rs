@@ -643,13 +643,6 @@ fn responsive_player_frames_are_transparent_and_restore_after_collapse() {
   ] {
     let b = paint(&mut app, w, h);
     let screen = text(&b);
-    if let Some(dir) = std::env::var_os("PLAYER_CAPTURE_DIR") {
-      std::fs::write(
-        std::path::PathBuf::from(dir).join(format!("{w}x{h}.txt")),
-        &screen,
-      )
-      .unwrap();
-    }
     assert!(b.content.iter().all(|c| c.bg == Color::Reset));
     let areas = player_areas(&app);
     if w == 130 {

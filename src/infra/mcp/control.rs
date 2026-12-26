@@ -1,8 +1,8 @@
-//! The control channel: how `spotatui mcp` reaches the running TUI.
+//! The control channel: how `bspot-tui mcp` reaches the running TUI.
 //!
 //! MCP stdio servers are spawned by the *client*, but the music is playing in an
 //! already-running TUI process. So the TUI listens on a loopback socket and
-//! `spotatui mcp` relays between the agent's stdio and that socket. The spec
+//! `bspot-tui mcp` relays between the agent's stdio and that socket. The spec
 //! sanctions reusing the stdio framing over "Unix domain sockets, TCP
 //! connections, or any similar channel", so the hop carries ordinary MCP
 //! messages and the relay stays a line pump.
@@ -13,7 +13,7 @@
 //! MCP traffic. A relay first sends a nonce and checks the listener's HMAC of it
 //! under the secret, so a control file left by a crash cannot point it at
 //! another process; only then does it send the secret. Both the port and the secret live in
-//! `~/.config/spotatui/mcp.json`, written `0600` inside a directory that is
+//! `~/.config/bspot-tui/mcp.json`, written `0600` inside a directory that is
 //! already `0700` on unix and carries an auto-written `.gitignore` — the same
 //! protection the Spotify token cache relies on. A local process able to read
 //! that file is already inside the trust boundary.
@@ -50,7 +50,7 @@ const MAX_HANDSHAKE_BYTES: u64 = 4096;
 pub struct Handshake {
   pub port: u16,
   pub token: String,
-  /// PID of the TUI that wrote this. Reported by `spotatui mcp status` so a file
+  /// PID of the TUI that wrote this. Reported by `bspot-tui mcp status` so a file
   /// left behind by a killed process can be traced back to it; reachability
   /// itself is decided by the connection probe, not by this.
   pub pid: u32,
@@ -58,7 +58,7 @@ pub struct Handshake {
 
 pub fn handshake_path() -> Result<PathBuf> {
   let dir = crate::core::user_config::default_app_config_dir()
-    .context("could not determine the spotatui config directory")?;
+    .context("could not determine the bspot-tui config directory")?;
   Ok(dir.join(HANDSHAKE_FILE))
 }
 
@@ -276,7 +276,7 @@ pub(super) async fn authenticate(
 ) -> std::result::Result<(), String> {
   let stale = || {
     format!(
-      "the listener on 127.0.0.1:{} did not prove it holds the control token; the control file is stale, so restart spotatui",
+      "the listener on 127.0.0.1:{} did not prove it holds the control token; the control file is stale, so restart `bspot-tui`",
       handshake.port
     )
   };

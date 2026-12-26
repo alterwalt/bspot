@@ -9,6 +9,10 @@ mod plugin;
 mod sync;
 #[cfg(feature = "self-update")]
 mod update;
+
+// Source builds have no bspot release channel. Never replace them with upstream binaries.
+#[cfg(feature = "self-update")]
+pub(crate) const RELEASE_UPDATES_ENABLED: bool = false;
 mod util;
 
 pub use self::clap::{list_subcommand, play_subcommand, playback_subcommand, search_subcommand};

@@ -108,8 +108,8 @@ pub(super) fn setup_logging(
 
   // Print the location of log for user reference — on stderr, not stdout.
   //
-  // stdout belongs to program output: `spotatui history recap` writes HTML there
-  // and `spotatui mcp` writes JSON-RPC there, where the MCP spec is explicit
+  // stdout belongs to program output: `bspot-tui history recap` reports the file
+  // and `bspot-tui mcp` writes JSON-RPC there, where the MCP spec is explicit
   // that a server "MUST NOT write anything to its stdout that is not a valid MCP
   // message" (a stray line makes every client fail to start). A diagnostic notice
   // is exactly what stderr is for, and it stays visible on a terminal either way.
@@ -147,8 +147,7 @@ pub(super) fn install_panic_hook() {
 
     #[cfg(feature = "tui")]
     ratatui::restore();
-    let panic_log_path =
-      crate::core::paths::app_state_dir().map(|dir| dir.join("spotatui_panic.log"));
+    let panic_log_path = crate::core::paths::app_state_dir().map(|dir| dir.join("bspot_panic.log"));
 
     if let Some(path) = panic_log_path.as_ref() {
       if let Some(parent) = path.parent() {
@@ -161,7 +160,7 @@ pub(super) fn install_panic_hook() {
         .append(true)
         .open(path)
       {
-        let _ = writeln!(f, "\n==== spotatui panic ====");
+        let _ = writeln!(f, "\n==== bspot panic ====");
         let _ = writeln!(f, "{}", info);
         let _ = writeln!(f, "{:?}", Backtrace::new());
         // Only the tail (at most the last 64 KiB / 200 lines) is read, never
@@ -446,8 +445,6 @@ pub(super) async fn boot(
   // and rustls panics on the first connection unless the process has a default.
   #[cfg(feature = "spotify-session")]
   let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-  // Auto-update on launch: silently check, download, install, and restart.
-  // Skip if a CLI subcommand is active or SPOTATUI_SKIP_UPDATE is set (prevents restart loops).
   let mut user_config = UserConfig::new();
   if let Some(config_file_path) = options.config_path {
     let path = UserConfigPaths { config_file_path };
@@ -653,9 +650,7 @@ pub(super) async fn boot(
     picked_spotify,
   );
 
-  // The GitHub update check runs concurrently with the login: both are network
-  // round trips and neither depends on the other. (An update that actually
-  // installs still restarts the process, exactly as before.)
+  // The updater returns immediately on this fork, even with updates enabled in config.
   let (logged_in, installed_update) = tokio::join!(
     spotify_login_with(
       auth_mode,
@@ -767,14 +762,14 @@ async fn live_spotify_session() -> Result<SpotifyLogin> {
     match session::current().await {
       Ok(_) => Ok(SpotifyLogin::new()),
       Err(Unavailable::NoLogin) => Err(anyhow::anyhow!(
-        "Spotify is not connected. Start `spotatui`, press `d` and pick Spotify to log in."
+        "Spotify is not connected. Start `bspot-tui`, press `d` and pick Spotify to log in."
       )),
       Err(reason) => Err(anyhow::anyhow!(reason.message())),
     }
   }
   #[cfg(not(feature = "spotify-session"))]
   Err(anyhow::anyhow!(
-    "This build of spotatui has no Spotify support"
+    "This build of bspot has no Spotify support"
   ))
 }
 
@@ -1103,7 +1098,7 @@ mod tests {
     assert_eq!(title, "Global Song Counter");
     assert_eq!(
       body,
-      "spotatui can contribute to a global counter showing total songs played by all users worldwide.\n\nPrivacy: This feature is completely anonymous.\n• No personal information is collected\n• No song names, artists, or listening history\n• Only a simple increment once a song has played for 30 seconds"
+      "bspot can contribute to the spotatui global counter showing total songs played by all users worldwide.\n\nPrivacy: This feature is completely anonymous.\n• No personal information is collected\n• No song names, artists, or listening history\n• Only a simple increment once a song has played for 30 seconds"
     );
     assert_eq!(question, "Would you like to participate?");
   }

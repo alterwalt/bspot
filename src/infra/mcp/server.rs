@@ -5,7 +5,7 @@
 //!
 //! * inside the running TUI, over a loopback TCP connection, with a real
 //!   [`ToolExecutor`] that can touch `App` and Spotify;
-//! * inside `spotatui mcp` when no TUI is running, over stdio, with an executor
+//! * inside `bspot-tui mcp` when no TUI is running, over stdio, with an executor
 //!   that only reports that the player is not up.
 //!
 //! The spec explicitly allows the second case: the stdio framing — one

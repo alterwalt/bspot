@@ -142,7 +142,7 @@ async fn register(session: &Session) -> anyhow::Result<Cluster> {
     device: MessageField::some(Device {
       device_info: MessageField::some(DeviceInfo {
         device_id: session.device_id().to_string(),
-        name: "spotatui".into(),
+        name: "bspot".into(),
         client_id: session.client_id(),
         device_type: EnumOrUnknown::new(DeviceType::OBSERVER),
         capabilities: MessageField::some(Capabilities {

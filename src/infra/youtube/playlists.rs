@@ -4,8 +4,8 @@
 //! There is no clean login API for YouTube Music (Google shut down the OAuth
 //! path; cookies are fragile and risky), so instead of syncing a remote
 //! library the YouTube source keeps playlists **locally**:
-//! `youtube_playlists.yml` in the spotatui config directory. Together with anonymous
-//! search + playback this makes spotatui fully usable without any account.
+//! `youtube_playlists.yml` in the bspot-tui config directory. Together with anonymous
+//! search + playback this makes bspot fully usable without any account.
 //!
 //! The file is human-editable and shareable:
 //!
@@ -128,9 +128,9 @@ pub fn playlist_id_from_ref(uri_or_id: &str) -> &str {
 
 /// Environment override for users who keep their playlists elsewhere.
 /// Ignored in tests, which pass temporary paths directly.
-pub const PATH_ENV: &str = "SPOTATUI_YOUTUBE_PLAYLISTS_PATH";
+pub const PATH_ENV: &str = "BSPOT_YOUTUBE_PLAYLISTS_PATH";
 
-/// Location of the playlists file: `$SPOTATUI_YOUTUBE_PLAYLISTS_PATH` when
+/// Location of the playlists file: `$BSPOT_YOUTUBE_PLAYLISTS_PATH` when
 /// set, else `<config dir>/youtube_playlists.yml` next to the app config.
 pub fn default_playlists_path() -> Result<PathBuf> {
   if let Some(path) =
@@ -140,7 +140,7 @@ pub fn default_playlists_path() -> Result<PathBuf> {
   }
   crate::core::user_config::default_app_config_dir()
     .map(|dir| dir.join(FILE_NAME))
-    .ok_or_else(|| anyhow!("cannot resolve the spotatui config directory"))
+    .ok_or_else(|| anyhow!("cannot resolve the bspot-tui config directory"))
 }
 
 /// Load the playlists file; a missing file is an empty list, a malformed file

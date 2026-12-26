@@ -390,7 +390,7 @@ mod tests {
       std::sync::OnceLock::new();
     STUBS.get_or_init(|| {
       use std::os::unix::fs::PermissionsExt;
-      let dir = std::env::temp_dir().join(format!("spotatui-dj-stubs-{}", std::process::id()));
+      let dir = crate::core::paths::app_state_dir().unwrap().join("dj-stubs");
       std::fs::create_dir_all(&dir).unwrap();
       [
         (
@@ -466,7 +466,9 @@ esac"#,
   }
 
   fn scratch() -> PathBuf {
-    std::env::temp_dir().join("spotatui-dj-scratch")
+    crate::core::paths::app_state_dir()
+      .unwrap()
+      .join("dj-scratch")
   }
 
   fn brain(argv: Vec<String>, delivery: PromptDelivery) -> AgentCliBrain {

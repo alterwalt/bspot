@@ -29,7 +29,7 @@ pub(crate) fn apply_legacy_state_file_migrations() -> Result<()> {
     return Ok(());
   };
   let state_dir = crate::core::paths::app_state_dir()
-    .ok_or_else(|| anyhow!("cannot resolve the spotatui state directory"))?;
+    .ok_or_else(|| anyhow!("cannot resolve the bspot-tui state directory"))?;
   crate::core::paths::ensure_private_dir(&state_dir)?;
 
   for relative_path in LEGACY_STATE_FILE_RELATIVE_PATHS {
@@ -891,7 +891,7 @@ behavior:
   #[test]
   fn default_streaming_settings_write_no_config() {
     let (dir, result, _, _) = client_migration(
-      "client_id: abc\nport: 8888\nstreaming_device_name: spotatui\nstreaming_bitrate: 320\nstreaming_audio_cache: false\n",
+      "client_id: abc\nport: 8888\nstreaming_device_name: bspot\nstreaming_bitrate: 320\nstreaming_audio_cache: false\n",
       None,
       &PersistedRuntimeState::default(),
     );

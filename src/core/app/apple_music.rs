@@ -1023,7 +1023,7 @@ mod tests {
     assert_eq!(
       shown(Language::En),
       [
-        "Apple Music: Music automation was denied. Allow your terminal/spotatui to control Music in System Settings > Privacy & Security > Automation",
+        "Apple Music: Music automation was denied. Allow your terminal/bspot to control Music in System Settings > Privacy & Security > Automation",
         "Apple Music: Cannot launch Music: open failed",
         "Apple Music: Music library changed during loading; reload it",
       ]

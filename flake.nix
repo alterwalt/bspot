@@ -10,7 +10,7 @@
       nixpkgs,
       flake-utils,
     }:
-    # nixpkgs 26.11 dropped x86_64-darwin; Intel Macs use the release tarball.
+    # nixpkgs 26.11 dropped x86_64-darwin.
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
       system:
       let
@@ -47,7 +47,7 @@
         # Build dependencies for rust
         packages = {
           default = pkgs.rustPlatform.buildRustPackage {
-            pname = "spotatui";
+            pname = "bspot-tui";
             version = "${cargoVersion}-${commitHash}";
             src = self;
 
@@ -73,20 +73,20 @@
             nativeCheckInputs = [ pkgs.cacert ];
             meta = with pkgs.lib; {
               description = "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, Qobuz";
-              homepage = "https://github.com/LargeModGames/spotatui";
+              homepage = "https://github.com/alterwalt/spotatui";
               license = licenses.mit;
-              mainProgram = "spotatui";
+              mainProgram = "bspot-tui";
             };
           };
-          # Alias to reference it with .spotatui instead of default
-          spotatui = self.packages.${system}.default;
+          # Alias to reference it with .bspot-tui instead of default
+          bspot-tui = self.packages.${system}.default;
         };
 
-        # Execute with `nix run github:LargeModGames/spotatui`
+        # Build from this checkout with `nix run .`
         apps = {
           default = {
             type = "app";
-            program = "${self.packages.${system}.default}/bin/spotatui";
+            program = "${self.packages.${system}.default}/bin/bspot-tui";
           };
         };
 

@@ -1,12 +1,12 @@
 # CLI
 
-Beyond the terminal UI, spotatui has a command-line interface for playback, search, playlists, sync and plugins.
+Use the `bspot-tui` executable from the [source build](../README.md#run-from-this-checkout). The shorter `bspot` command belongs to a different program. Linked upstream guides use different paths and commands.
 
 ```bash
-spotatui [OPTIONS] [SUBCOMMAND]
+bspot-tui [OPTIONS] [SUBCOMMAND]
 ```
 
-Running `spotatui` with no subcommand starts the terminal UI. `spotatui --help` and `spotatui <subcommand> --help` list every flag.
+Running `bspot-tui` with no subcommand starts the terminal UI. `bspot-tui --help` and `bspot-tui <subcommand> --help` list every flag.
 
 ## Top-level flags
 
@@ -18,7 +18,7 @@ Running `spotatui` with no subcommand starts the terminal UI. `spotatui --help` 
 | `--completions <SHELL>` | Print shell completions: `bash`, `zsh`, `fish`, `powershell` or `elvish` |
 | `--play-file <PATH>` | Play a local audio file at startup (local-files builds) |
 | `--debug` | Verbose logging for a bug report, see [Logging](configuration.md#logging) |
-| `-U, --no-update` | Skip the auto-update check for this launch (self-update builds) |
+| `-U, --no-update` | Accepted for compatibility in self-update builds. No automatic updates run. |
 
 ## Output format
 
@@ -46,8 +46,8 @@ Control playback on the active device. With no flag it prints the status.
 `--next` and `--previous` cannot be combined with other flags.
 
 ```bash
-spotatui pb --toggle
-spotatui pb --volume 60
+bspot-tui pb --toggle
+bspot-tui pb --volume 60
 ```
 
 ## `play` (alias `p`)
@@ -64,8 +64,8 @@ Play a Spotify URI, or search by name and play the first match. Give exactly one
 | `-d, --device <NAME>` | Target a device by name |
 
 ```bash
-spotatui play --track --name "bohemian rhapsody"
-spotatui play --playlist --name "Your Playlist" --random
+bspot-tui play --track --name "bohemian rhapsody"
+bspot-tui play --playlist --name "Your Playlist" --random
 ```
 
 ## `list` (alias `l`)
@@ -81,15 +81,15 @@ spotatui play --playlist --name "Your Playlist" --random
 With `--playlist-tracks`, every track of the playlist is listed unless `--limit` stops it earlier, and the default format is `%t - %a (%u)`. A playlist episode fills `%t` with its name and `%h` with its show.
 
 ```bash
-spotatui list --liked --limit 50
-spotatui list --playlist-tracks spotify:playlist:37i9dQZF1DXcBWIGoYBM5M --format '%t - %a'
-spotatui list --playlist-tracks "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc" --limit 20
+bspot-tui list --liked --limit 50
+bspot-tui list --playlist-tracks spotify:playlist:37i9dQZF1DXcBWIGoYBM5M --format '%t - %a'
+bspot-tui list --playlist-tracks "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc" --limit 20
 ```
 
 ## `search` (alias `s`)
 
 ```bash
-spotatui search "daft punk" --artists --limit 10
+bspot-tui search "daft punk" --artists --limit 10
 ```
 
 | Flag | Purpose |
@@ -112,37 +112,36 @@ Sync the linked playlists across sources (see [Playlist sync](playlist-sync.md))
 Make a shareable HTML recap from your local listening history.
 
 ```bash
-spotatui history recap --period 30d --output recap.html
+bspot-tui history recap --period 30d --output recap.html
 ```
 
 | Flag | Purpose |
 | --- | --- |
 | `--period <PERIOD>` | `7d`, `30d` (default), `month`, `year` or `all` |
-| `-o, --output <PATH>` | Output file (default `spotatui-recap.html`) |
+| `-o, --output <PATH>` | Output file (default `bspot-recap.html`) |
 
-For the covers on the share card, spotatui sends the title and the artist of two top tracks to Apple's iTunes search when it makes the recap: the top track of the period you asked for, and the top track of the other period on the card (All Time, or Last 30 Days for an All Time recap). Without a network, the card keeps a placeholder.
+For the covers on the share card, bspot sends the title and the artist of two top tracks to Apple's iTunes search when it makes the recap: the top track of the period you asked for, and the top track of the other period on the card (All Time, or Last 30 Days for an All Time recap). Without a network, the card keeps a placeholder.
 
 ## `mcp`
 
-The MCP server for coding agents (mcp-server builds, which include every prebuilt terminal binary; the desktop app has no `spotatui mcp`). `spotatui mcp` is the stdio server an agent starts; `spotatui mcp status` checks the setup and exits non-zero when it is not ready (`--json` for machine-readable output). See [MCP setup](mcp-setup.md).
+Build with `mcp-server`, set `behavior.mcp_enabled: true` in the private `bspot-tui/config.yml` and restart `bspot-tui`. Use `bspot-tui mcp status` to check readiness (`--json` for machine-readable output); it exits non-zero when not ready. Configure the client to launch the absolute path to `bspot-tui` with argument `mcp`. This starts a stdio server, not a status check. Only grant access to trusted clients: they can control playback and read listening history.
 
 ## `plugin`
 
 Install and manage Lua plugins (needs `git`). See [Scripting](scripting.md).
 
 ```bash
-spotatui plugin add owner/repo [--force]   # or a full git URL
-spotatui plugin list                       # alias: ls
-spotatui plugin remove <NAME>              # alias: rm
-spotatui plugin update [NAME]
-spotatui plugin new <NAME> [--force]
+bspot-tui plugin add owner/repo [--force]   # or a full git URL
+bspot-tui plugin list                       # alias: ls
+bspot-tui plugin remove <NAME>              # alias: rm
+bspot-tui plugin update [NAME]
+bspot-tui plugin new <NAME> [--force]
 ```
 
 ## `update`
 
-Self-update builds only.
+With the `self-update` feature, `bspot-tui update` and `bspot-tui update --install` both exit with rebuild instructions. Neither queries nor installs releases. Rebuild in the fork checkout with the features you use, for example:
 
 ```bash
-spotatui update            # print the current and the latest version
-spotatui update --install  # download, check, and install the latest version (-i)
+cargo build --locked --bin bspot-tui --features cover-art,audio-viz
 ```

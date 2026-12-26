@@ -56,7 +56,7 @@ pub async fn log_in_to_spotify(
   #[cfg(not(feature = "spotify-session"))]
   {
     let _ = onboarding;
-    Err(anyhow!("This build of spotatui has no Spotify support"))
+    Err(anyhow!("This build of bspot has no Spotify support"))
   }
 }
 

@@ -180,7 +180,7 @@ pub(super) fn startup_header(
     features.join(", ")
   };
   format!(
-    "spotatui {version} startup | os={os} arch={arch} | features: {features_str} | terminal: TERM={term} TERM_PROGRAM={term_program} Windows Terminal={wt}",
+    "bspot {version} startup | os={os} arch={arch} | features: {features_str} | terminal: TERM={term} TERM_PROGRAM={term_program} Windows Terminal={wt}",
     term = term.unwrap_or("unknown"),
     term_program = term_program.unwrap_or("unknown"),
     wt = if wt_session { "yes" } else { "no" },
@@ -447,15 +447,15 @@ mod tests {
 
   #[test]
   fn exit_log_notice_contains_the_log_path() {
-    let notice = exit_log_notice(std::path::Path::new("/tmp/example/spotatuilog123"), true);
-    assert!(notice.contains("/tmp/example/spotatuilog123"));
+    let notice = exit_log_notice(std::path::Path::new("/tmp/example/bspot_123.log"), true);
+    assert!(notice.contains("/tmp/example/bspot_123.log"));
     assert!(!notice.contains("--debug"));
   }
 
   #[test]
   fn exit_log_notice_suggests_debug_when_not_verbose() {
-    let notice = exit_log_notice(std::path::Path::new("/tmp/example/spotatuilog123"), false);
-    assert!(notice.contains("/tmp/example/spotatuilog123"));
+    let notice = exit_log_notice(std::path::Path::new("/tmp/example/bspot_123.log"), false);
+    assert!(notice.contains("/tmp/example/bspot_123.log"));
     assert!(notice.contains("--debug"));
   }
 
@@ -486,7 +486,7 @@ mod tests {
 
   #[test]
   fn read_log_tail_returns_none_for_a_missing_file() {
-    let missing = std::path::Path::new("/nonexistent/path/spotatui-logging-test-missing.log");
+    let missing = std::path::Path::new("/nonexistent/path/bspot-tui-logging-test-missing.log");
     assert!(read_log_tail(missing, 1024, 200).is_none());
   }
 

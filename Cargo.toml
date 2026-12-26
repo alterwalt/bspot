@@ -1,9 +1,9 @@
 [package]
-name = "spotatui"
-description = "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, Qobuz"
-homepage = "https://spotatui.com"
-documentation = "https://github.com/LargeModGames/spotatui/tree/main/docs"
-repository = "https://github.com/LargeModGames/spotatui"
+name = "bspot-tui"
+publish = false
+autobins = false
+description = "Keyboard-first Spotify player for the terminal, based on Spotatui"
+repository = "https://github.com/alterwalt/spotatui"
 keywords = ["music-player", "spotify", "tui", "terminal", "music"]
 categories = ["command-line-utilities", "multimedia::audio"]
 version = "0.50.0"
@@ -13,7 +13,7 @@ rust-version = "1.95"
 license = "MIT"
 # Two [[bin]] targets make a plain `cargo run` ambiguous; the console binary
 # stays the default.
-default-run = "spotatui"
+default-run = "bspot-tui"
 exclude = [
     ".github/demo.gif",
     ".github/demo-desktop.gif",
@@ -316,7 +316,7 @@ path = "src/lib.rs"
 [[bin]]
 bench = false
 path = "src/bin/spotatui.rs"
-name = "spotatui"
+name = "bspot-tui"
 
 # The windowed shim. A separate binary because `windows_subsystem` is a
 # crate-root attribute that cannot vary at runtime, and because flipping the
@@ -336,7 +336,7 @@ opt-level = "s"    # Prioritize small binary size
 strip = true       # Remove debug symbols
 
 [package.metadata.deb]
-maintainer = "LargeModGames <LargeModGames@gmail.com>"
+maintainer = "alterwalt"
 copyright = "2025, LargeModGames"
 license-file = ["LICENSE", "4"]
 depends = "$auto"
@@ -348,34 +348,6 @@ priority = "optional"
 # cargo-deb packages every [[bin]] by default, and spotatui-gui only exists
 # in a `gui` build, so the assets are listed explicitly.
 assets = [
-  ["target/release/spotatui", "usr/bin/", "755"],
-  ["README.md", "usr/share/doc/spotatui/README", "644"],
+  ["target/release/bspot-tui", "usr/bin/", "755"],
+  ["README.md", "usr/share/doc/bspot-tui/README", "644"],
 ]
-
-# cargo-binstall: fetch the prebuilt release binaries instead of compiling.
-#   cargo binstall spotatui
-# Our release assets use friendly names (spotatui-<os>-<arch>) rather than the
-# Rust target triple, and the binary sits at the archive root, so every target
-# needs an explicit override with an archive-root bin-dir.
-[package.metadata.binstall]
-bin-dir = "{ bin }{ binary-ext }"
-
-[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
-pkg-url = "{ repo }/releases/download/v{ version }/spotatui-linux-x86_64.tar.gz"
-pkg-fmt = "tgz"
-
-[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
-pkg-url = "{ repo }/releases/download/v{ version }/spotatui-linux-aarch64.tar.gz"
-pkg-fmt = "tgz"
-
-[package.metadata.binstall.overrides.x86_64-apple-darwin]
-pkg-url = "{ repo }/releases/download/v{ version }/spotatui-macos-x86_64.tar.gz"
-pkg-fmt = "tgz"
-
-[package.metadata.binstall.overrides.aarch64-apple-darwin]
-pkg-url = "{ repo }/releases/download/v{ version }/spotatui-macos-aarch64.tar.gz"
-pkg-fmt = "tgz"
-
-[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
-pkg-url = "{ repo }/releases/download/v{ version }/spotatui-windows-x86_64.zip"
-pkg-fmt = "zip"

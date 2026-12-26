@@ -1,5 +1,7 @@
 # Installation
 
+> These instructions install upstream Spotatui, not bspot. For the local `bspot-tui` source build, follow the [fork README](../README.md#run-from-this-checkout). This checkout's installer scripts are disabled.
+
 spotatui comes as a terminal app and as a [desktop app](#desktop-app). Both play every source; Spotify is optional and needs Premium.
 
 ## Quick Install

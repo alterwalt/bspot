@@ -768,7 +768,7 @@ pub(super) async fn launch_ui(boot: Boot) -> Result<()> {
   };
   drop(driver);
   // Unpublish the control file on the way out, whether the UI exited cleanly
-  // or not: leaving it behind sends the next `spotatui mcp` at a port nothing
+  // or not: leaving it behind sends the next `bspot-tui mcp` at a port nothing
   // is listening on, which reads as a broken MCP server rather than an absent
   // one.
   #[cfg(feature = "mcp-server")]

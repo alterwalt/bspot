@@ -509,16 +509,9 @@ mod tests {
       let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
       terminal.draw(|f| draw_home(f, app, f.area())).unwrap();
       let buffer = terminal.backend().buffer();
-      for y in 2..9u16 {
-        for x in 2..98u16 {
-          if let Some(cell) = buffer.cell((x, y)) {
-            if cell.symbol() == "█" {
-              return cell.fg;
-            }
-          }
-        }
-      }
-      panic!("no banner glyph found in banner rows");
+      let name: String = (2..7).map(|x| buffer[(x, 2)].symbol()).collect();
+      assert_eq!(name, "bspot");
+      buffer[(2, 2)].fg
     }
 
     let mut app = App::default();

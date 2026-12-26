@@ -97,7 +97,7 @@ pub fn server_info() -> Value {
 
 /// Guidance handed to the model alongside the tool list.
 pub fn instructions() -> &'static str {
-  "Controls the user's spotatui music player. To act as their DJ: call \
+  "Controls the user's bspot music player. To act as their DJ: call \
    get_listening_history first to learn their taste, then search_tracks to \
    confirm a track exists, then queue_tracks. queue_tracks reports anything it \
    could not find, so read the result rather than assuming every track was \

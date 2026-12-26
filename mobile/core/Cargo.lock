@@ -443,6 +443,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "bspot-tui"
+version = "0.50.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "backtrace",
+ "base64 0.23.1",
+ "chrono",
+ "clap",
+ "clap_complete",
+ "dirs",
+ "fern",
+ "futures",
+ "httparse",
+ "icu_normalizer",
+ "keepawake",
+ "libc",
+ "log",
+ "md-5",
+ "mdns-sd",
+ "open",
+ "openssl-sys",
+ "percent-encoding",
+ "protobuf",
+ "rand 0.10.3",
+ "reqwest",
+ "rodio 0.22.2",
+ "rspotify",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "spotatui-librespot-connect",
+ "spotatui-librespot-core",
+ "spotatui-librespot-metadata",
+ "spotatui-librespot-oauth",
+ "spotatui-librespot-playback",
+ "spotatui-librespot-protocol",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "unicode-width",
+ "url",
+ "vergen",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3716,54 +3764,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spotatui"
-version = "0.50.0"
-dependencies = [
- "anyhow",
- "arboard",
- "backtrace",
- "base64 0.23.1",
- "chrono",
- "clap",
- "clap_complete",
- "dirs",
- "fern",
- "futures",
- "httparse",
- "icu_normalizer",
- "keepawake",
- "libc",
- "log",
- "md-5",
- "mdns-sd",
- "open",
- "openssl-sys",
- "percent-encoding",
- "protobuf",
- "rand 0.10.3",
- "reqwest",
- "rodio 0.22.2",
- "rspotify",
- "rustls",
- "serde",
- "serde_json",
- "serde_yaml",
- "spotatui-librespot-connect",
- "spotatui-librespot-core",
- "spotatui-librespot-metadata",
- "spotatui-librespot-oauth",
- "spotatui-librespot-playback",
- "spotatui-librespot-protocol",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite 0.30.0",
- "unicode-width",
- "url",
- "vergen",
- "windows-sys 0.101.0",
-]
-
-[[package]]
 name = "spotatui-librespot-audio"
 version = "0.8.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3937,10 +3937,10 @@ name = "spotatui-mobile-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bspot-tui",
  "jni 0.21.1",
  "log",
  "ndk-context",
- "spotatui",
  "tokio",
 ]
 

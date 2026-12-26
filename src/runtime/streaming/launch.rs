@@ -191,7 +191,7 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
     }
   };
 
-  info!("native playback enabled - spotatui is available as a spotify connect device");
+  info!("native playback enabled - bspot is available as a spotify connect device");
 
   // Store streaming player reference in App for direct control (bypasses event channel)
   let published = {

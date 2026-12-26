@@ -41,10 +41,9 @@ pub fn in_isolated_process(test_name: &str, config_home: &str) -> bool {
     .env("XDG_STATE_HOME", dir.path().join("state"))
     .env("XDG_CACHE_HOME", dir.path().join("cache"))
     .env("XDG_DATA_HOME", dir.path().join("data"))
-    .env(
-      "SPOTATUI_LAST_SESSION_PATH",
-      dir.path().join("last_session.yml"),
-    )
+    .env_remove("BSPOT_LAST_SESSION_PATH")
+    .env_remove("BSPOT_PLAYLIST_SYNC_PATH")
+    .env_remove("BSPOT_YOUTUBE_PLAYLISTS_PATH")
     .env("SPOTATUI_SKIP_UPDATE", "1")
     .output()
     .unwrap();

@@ -74,7 +74,7 @@ fn scratch_dir_from(preferred: Option<PathBuf>, temp: &Path) -> PathBuf {
   }
   match temp
     .is_absolute()
-    .then(|| crate::core::paths::fresh_private_dir(temp, "spotatui-dj-scratch"))
+    .then(|| crate::core::paths::fresh_private_dir(temp, "bspot-tui-dj-scratch"))
     .flatten()
   {
     Some(dir) => {
@@ -89,7 +89,7 @@ fn scratch_dir_from(preferred: Option<PathBuf>, temp: &Path) -> PathBuf {
         "DJ: no usable scratch dir (config {preferred:?}, temp {}); agent CLIs will not start",
         temp.display()
       );
-      preferred.unwrap_or_else(|| temp.join("dj-scratch"))
+      preferred.unwrap_or_else(|| temp.join("bspot-tui-dj-scratch"))
     }
   }
 }
@@ -678,7 +678,7 @@ mod tests {
     let cwd = std::env::current_dir().unwrap();
     assert_ne!(scratch, cwd);
     assert!(scratch.is_absolute(), "{scratch:?}");
-    // `dj-scratch` under the state dir, or the private `spotatui-dj-scratch-…`
+    // `dj-scratch` under the state dir, or the private `bspot-tui-dj-scratch-…`
     // fallback when a build sandbox's HOME cannot be created (#1011).
     let name = scratch.file_name().and_then(|name| name.to_str());
     assert!(

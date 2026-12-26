@@ -1,5 +1,7 @@
 # spotatui docs
 
+> These are upstream reference materials. For bspot, see the [source build](../README.md#run-from-this-checkout) and [CLI](cli.md). Upstream packages, paths and commands are not for this fork.
+
 [spotatui](https://github.com/LargeModGames/spotatui) is a fast music player for the terminal and the desktop, written in Rust: Spotify through its own built-in client, plus local files, Subsonic/Navidrome, internet radio, YouTube and Qobuz, and Apple Music on macOS.
 
 ## Get started

@@ -1,3 +1,41 @@
+# bspot
+
+A keyboard-first Spotify player for the terminal, based on [Spotatui](https://github.com/LargeModGames/spotatui) v0.50.0. The Player page adapts to the available space and supports both keyboard and mouse controls.
+
+## Run from this checkout
+
+```sh
+cargo run --locked --bin bspot-tui --features cover-art,audio-viz
+```
+
+This Linux build uses PipeWire for the spectrum, with a monitor-only fallback. For the default capture backend, use `--features cover-art`. If the system offers no verified playback monitor, the visualizer stays unavailable.
+
+| Keys | Action |
+| --- | --- |
+| `1` · `2` · `3` · `4` | Player · Library · Spotify Search · Settings |
+| `j` · `k` | Move down · up |
+| `a` · `u` · `v` · `y` | Toggle artwork · Up Next · visualizer · lyrics on Player |
+| `A` · `U` · `V` · `Y` | Expand the corresponding panel |
+| `?` · `q` | Help · quit |
+
+The default Spotify Connect name is `bspot`. A custom device name takes precedence. Config, state and cache use separate `bspot-tui` directories under the XDG roots. Expect a fresh login. Your existing Spotatui profile stays in place. The optional session and playlist sync path overrides are `BSPOT_LAST_SESSION_PATH` and `BSPOT_PLAYLIST_SYNC_PATH`.
+
+The package and executable are `bspot-tui`. The shorter `bspot` command already belongs to another application, so this project does not install that alias. The optional YouTube playlist override is `BSPOT_YOUTUBE_PLAYLISTS_PATH`. Upstream profile overrides are ignored.
+
+This is an unpublished source build. To update, rebuild from the [fork](https://github.com/alterwalt/spotatui) with the same features. The inherited installers, automatic updates and `bspot-tui update --install` are disabled. See [CLI examples](docs/cli.md); other upstream guides, marketplace plugins and release workflows are not distribution channels for bspot.
+
+## Known playback issues
+
+- [An older Connect update can redirect Like or Unlike](https://github.com/alterwalt/spotatui/issues/2).
+- [Two occurrences of the same track can lose their playlist positions](https://github.com/alterwalt/spotatui/issues/3).
+
+## Upstream reference
+
+The original documentation below describes Spotatui. Its packages, installers and releases install the upstream application. This fork retains its MIT license and upstream credits.
+
+<details>
+<summary>Spotatui documentation</summary>
+
 <h1 align="center">
   <img src=".github/spotatui-banner.png" alt="spotatui">
 </h1>
@@ -330,3 +368,5 @@ Everyone who helped, with code or without. To get on this list, see [Recognition
 <!-- ALL-CONTRIBUTORS-LIST:END -->
 
 This project follows the [all-contributors](https://github.com/all-contributors/all-contributors) specification. Contributions of any kind welcome!
+
+</details>

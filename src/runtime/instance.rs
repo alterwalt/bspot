@@ -14,7 +14,7 @@ impl std::fmt::Display for AlreadyRunning {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     write!(
       f,
-      "spotatui is already running{}. Quit it first; Spotify playback can still be controlled with `spotatui playback`.",
+      "bspot is already running{}. Quit it first; Spotify playback can still be controlled with `bspot-tui playback`.",
       self.holder
     )
   }

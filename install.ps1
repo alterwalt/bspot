@@ -1,4 +1,6 @@
-<#
+throw 'No bspot release installer. Build from the Linux checkout: cargo build --locked --bin bspot-tui --features cover-art'
+
+<# Inherited upstream installer (disabled).
 .SYNOPSIS
   spotatui installer for Windows.
 

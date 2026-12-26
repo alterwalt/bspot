@@ -20,13 +20,17 @@ use std::{
 const FILE_NAME: &str = "config.yml";
 
 /// The Connect name of a fresh install; on Android with the phone's model, so a
-/// phone and a desktop spotatui on one account have different names.
+/// phone and a desktop on one account have different names.
 fn default_device_name() -> String {
   #[cfg(target_os = "android")]
   if let Some(model) = android_model() {
     return format!("spotatui ({model})");
   }
-  "spotatui".to_string()
+  if cfg!(any(target_os = "android", target_os = "ios")) {
+    "spotatui".to_string()
+  } else {
+    "bspot".to_string()
+  }
 }
 
 #[cfg(target_os = "android")]
@@ -1012,13 +1016,13 @@ pub struct BehaviorConfig {
   pub cover_art_dither_algorithm: String,
   #[cfg(feature = "cover-art")]
   pub cover_art_dither_pixel_scale: u8,
-  /// Whether to open the local MCP control socket so `spotatui mcp` (and through
+  /// Whether to open the local MCP control socket so `bspot-tui mcp` (and through
   /// it Claude Code, Codex, or any MCP client) can drive playback.
   ///
   /// Off by default. Opening a socket that can control the player and read
   /// listening history is a security-posture change, so it is a deliberate act;
   /// the socket binds loopback-only and requires the token from
-  /// `~/.config/spotatui/mcp.json`.
+  /// `~/.config/bspot-tui/mcp.json`.
   #[cfg(feature = "mcp-server")]
   pub mcp_enabled: bool,
   /// Which DJ brain to use: `agent_cli`, `anthropic`, or `openai_compat`.
@@ -3372,12 +3376,29 @@ fn resolve_table_specs(
 
 #[cfg(test)]
 mod tests {
+  #[cfg(not(any(target_os = "android", target_os = "ios")))]
+  #[test]
+  fn fresh_connect_name_matches_the_fork() {
+    let config = super::UserConfig::new();
+    assert_eq!(config.behavior.streaming_device_name, "bspot");
+  }
+
+  #[test]
+  fn configured_connect_names_take_precedence_even_if_they_match_upstream() {
+    let mut config = super::UserConfig::new();
+    for name in ["Desk", "spotatui"] {
+      let behavior = serde_yaml::from_str(&format!("streaming_device_name: {name}")).unwrap();
+      config.load_behaviorconfig(behavior).unwrap();
+      assert_eq!(config.behavior.streaming_device_name, name);
+    }
+  }
+
   #[test]
   fn config_directory_failures_include_the_path_and_preserve_a_blocking_file() {
     let dir = tempfile::tempdir().unwrap();
     let blocker = dir.path().join("not-a-directory");
     std::fs::write(&blocker, "keep").unwrap();
-    for path in [blocker.clone(), blocker.join("config").join("spotatui")] {
+    for path in [blocker.clone(), blocker.join("config").join("bspot-tui")] {
       let error = super::config_paths_in(path.clone()).err().unwrap();
       assert!(
         error.to_string().contains(&path.display().to_string()),
@@ -3396,14 +3417,14 @@ mod tests {
     std::fs::create_dir(&parent).unwrap();
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    super::config_paths_in(parent.join("spotatui")).unwrap();
+    super::config_paths_in(parent.join("bspot-tui")).unwrap();
 
     assert_eq!(
       std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
       0o755
     );
     assert_eq!(
-      std::fs::metadata(parent.join("spotatui"))
+      std::fs::metadata(parent.join("bspot-tui"))
         .unwrap()
         .permissions()
         .mode()
@@ -3415,7 +3436,7 @@ mod tests {
   #[test]
   fn config_paths_create_missing_parent_directories() {
     let dir = tempfile::tempdir().unwrap();
-    let app_config_dir = dir.path().join("missing/parents/config/spotatui");
+    let app_config_dir = dir.path().join("missing/parents/config/bspot-tui");
     assert!(!app_config_dir.parent().unwrap().exists());
 
     let paths = super::config_paths_in(app_config_dir.clone()).unwrap();

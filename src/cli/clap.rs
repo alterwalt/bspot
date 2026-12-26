@@ -21,7 +21,7 @@ fn format_arg() -> Arg {
       "There are multiple format specifiers you can use: %a: artist, %b: album, %p: playlist, \
 %t: track, %h: show, %f: flags (shuffle, repeat, like), %s: playback status, %v: volume, %d: current device, \
 %u: URI, %r: progress. \
-Example: spotatui pb -s -f 'playing on %d at %v%'",
+Example: bspot-tui pb -s -f 'playing on %d at %v%'",
     )
 }
 
@@ -61,7 +61,7 @@ spotify:playlist: or spotify:show: URI";
   }
   match uri.split_once(':') {
     Some((scheme, _)) if OTHER_SOURCES.contains(&scheme) => Err(format!(
-      "{scheme}: URIs play only in the running spotatui; {expected}"
+      "{scheme}: URIs play only in the running bspot; {expected}"
     )),
     _ => Err(expected.to_string()),
   }
@@ -157,9 +157,9 @@ pub fn playback_subcommand() -> Command {
     .about("Interacts with the playback of a device")
     .long_about(
       "Use `playback` to interact with the playback of the current or any other device. \
-You can specify another device with `--device`. If no options were provided, spotatui \
+You can specify another device with `--device`. If no options were provided, bspot \
 will default to just displaying the current playback. Actually, after every action \
-spotatui will display the updated playback. The output format is configurable with the \
+bspot will display the updated playback. The output format is configurable with the \
 `--format` flag. Some options can be used together, other options have to be alone.
 
 Here's a list:
@@ -245,7 +245,7 @@ Here's a list:
         .help("Jumps to the next song")
         .long_help(
           "This jumps to the next song if specified once. If you want to jump, let's say 3 songs \
-forward, you can use `--next` 3 times: `spotatui pb -nnn`.",
+forward, you can use `--next` 3 times: `bspot-tui pb -nnn`.",
         ),
     )
     .arg(
@@ -256,8 +256,8 @@ forward, you can use `--next` 3 times: `spotatui pb -nnn`.",
         .help("Jumps to the previous song")
         .long_help(
           "This jumps to the beginning of the current song if specified once. You probably want to \
-jump to the previous song though, so you can use the previous flag twice: `spotatui pb -pp`. To jump \
-two songs back, you can use `spotatui pb -ppp` and so on.",
+jump to the previous song though, so you can use the previous flag twice: `bspot-tui pb -pp`. To jump \
+two songs back, you can use `bspot-tui pb -ppp` and so on.",
         ),
     )
     .arg(
@@ -268,8 +268,8 @@ two songs back, you can use `spotatui pb -ppp` and so on.",
         .allow_hyphen_values(true)
         .help("Jumps SECONDS forwards (+) or backwards (-)")
         .long_help(
-          "For example: `spotatui pb --seek +10` jumps ten seconds forwards, `spotatui pb --seek -10` ten \
-seconds backwards and `spotatui pb --seek 10` to the tenth second of the track.",
+          "For example: `bspot-tui pb --seek +10` jumps ten seconds forwards, `bspot-tui pb --seek -10` ten \
+seconds backwards and `bspot-tui pb --seek 10` to the tenth second of the track.",
         ),
     )
     .arg(
@@ -318,7 +318,7 @@ pub fn play_subcommand() -> Command {
     .about("Plays a URI or another Spotify item by name")
     .long_about(
       "If you specify a Spotify URI, the type can be inferred. URIs of other sources \
-play only in the running spotatui. If you want to play something by \
+play only in the running bspot. If you want to play something by \
 name, you have to specify the type: `--track`, `--album`, `--artist`, `--playlist` \
 or `--show`. The first item which was found will be played without confirmation. \
 To add a track to the queue, use `--queue`. To play a random song from a playlist, \
@@ -697,7 +697,7 @@ mod tests {
     assert!(
       error
         .to_string()
-        .contains("qobuz: URIs play only in the running spotatui"),
+        .contains("qobuz: URIs play only in the running bspot"),
       "{error}"
     );
   }

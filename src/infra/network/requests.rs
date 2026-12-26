@@ -471,7 +471,7 @@ async fn answer(
   #[cfg(not(feature = "spotify-session"))]
   {
     let _ = (method, path, query, body);
-    Err(anyhow!("This build of spotatui has no Spotify support"))
+    Err(anyhow!("This build of bspot has no Spotify support"))
   }
 }
 

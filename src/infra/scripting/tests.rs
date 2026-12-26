@@ -191,6 +191,7 @@ fn require_api_above_current_fails_with_clear_message() {
     .to_string();
   assert!(err.contains(&too_high.to_string()), "message: {err}");
   assert!(err.contains(&API_VERSION.to_string()), "message: {err}");
+  assert!(err.contains("rebuild bspot from source"), "message: {err}");
 
   // The engine is not poisoned: a later, compatible plugin still loads.
   engine.load_source("ok", "spotatui.require_api(1)").unwrap();
@@ -2618,20 +2619,13 @@ fn plugin_id_strips_lua_suffix_and_sanitizes() {
   assert_eq!(plugin_id("под.lua"), "___");
 }
 
-// --- directory plugin loading (spotatui plugin add) ---
+// --- directory plugin loading (bspot-tui plugin add) ---
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-
-static TMP_COUNTER: AtomicU32 = AtomicU32::new(0);
 
 /// Fresh, unique temp directory to act as a config dir.
 fn temp_config_dir() -> PathBuf {
-  let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-  let dir = std::env::temp_dir().join(format!("spotatui_lua_load_{}_{}", std::process::id(), n));
-  let _ = std::fs::remove_dir_all(&dir);
-  std::fs::create_dir_all(&dir).unwrap();
-  dir
+  tempfile::tempdir().unwrap().keep()
 }
 
 fn write_file(path: &Path, contents: &str) {

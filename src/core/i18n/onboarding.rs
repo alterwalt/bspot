@@ -58,8 +58,8 @@ pub struct OnboardingStrings {
 }
 
 pub const EN: OnboardingStrings = OnboardingStrings {
-  welcome_sources: "\nWelcome to spotatui! Choose your music sources:",
-  welcome_source: "\nWelcome to spotatui! Choose your music source:\n",
+  welcome_sources: "\nWelcome to bspot! Choose your music sources:",
+  welcome_source: "\nWelcome to bspot! Choose your music source:\n",
   switch_sources: "You can add or switch sources anytime from the `d` menu.",
   picker_keys: "↑/↓ move · space select · enter confirm · esc skip",
   choose_template: "\nChoose (1-{max}): ",
@@ -72,8 +72,8 @@ pub const EN: OnboardingStrings = OnboardingStrings {
   note_apple_music: "macOS Music app, needs Automation permission",
   config_save_failed_template: "Could not save {path}: {error}",
   setting_up_sources: "\nSetting up your other sources, then we'll log in to Spotify...\n",
-  starting_source_template: "\nStarting spotatui with {source} as your source. Press `d` anytime to switch or to log in to Spotify.\n",
-  qobuz_setup: "\nQobuz setup: spotatui logs in through your browser (a paid Qobuz subscription is needed).",
+  starting_source_template: "\nStarting bspot with {source} as your source. Press `d` anytime to switch or to log in to Spotify.\n",
+  qobuz_setup: "\nQobuz setup: bspot logs in through your browser (a paid Qobuz subscription is needed).",
   fetching_qobuz_constants: "Fetching the Qobuz web player constants... ",
   ok: "OK",
   failed_template: "failed: {error}",
@@ -111,8 +111,8 @@ pub const EN: OnboardingStrings = OnboardingStrings {
 // Keep ..EN so new English fields compile before their translations are added.
 #[allow(clippy::needless_update)]
 pub const ZH_HANS: OnboardingStrings = OnboardingStrings {
-  welcome_sources: "\n欢迎使用 spotatui！请选择音源：",
-  welcome_source: "\n欢迎使用 spotatui！请选择音源：\n",
+  welcome_sources: "\n欢迎使用 bspot！请选择音源：",
+  welcome_source: "\n欢迎使用 bspot！请选择音源：\n",
   switch_sources: "随时可在 `d` 菜单中添加或切换音源。",
   picker_keys: "↑/↓ 移动 · space 选择 · enter 确认 · esc 跳过",
   choose_template: "\n请选择（1-{max}）： ",
@@ -126,8 +126,8 @@ pub const ZH_HANS: OnboardingStrings = OnboardingStrings {
   config_save_failed_template: "无法保存 {path}：{error}",
   setting_up_sources: "\n正在设置其他音源，随后登录 Spotify…\n",
   starting_source_template:
-    "\n正在以 {source} 为音源启动 spotatui。随时按 `d` 切换音源或登录 Spotify。\n",
-  qobuz_setup: "\nQobuz 设置：spotatui 将通过浏览器登录（需要付费订阅 Qobuz）。",
+    "\n正在以 {source} 为音源启动 bspot。随时按 `d` 切换音源或登录 Spotify。\n",
+  qobuz_setup: "\nQobuz 设置：bspot 将通过浏览器登录（需要付费订阅 Qobuz）。",
   fetching_qobuz_constants: "正在获取 Qobuz 网页播放器参数… ",
   ok: "完成",
   failed_template: "失败：{error}",
@@ -167,8 +167,8 @@ pub const ZH_HANS: OnboardingStrings = OnboardingStrings {
 // Keep ..EN so new English fields compile before their translations are added.
 #[allow(clippy::needless_update)]
 pub const ZH_HANT: OnboardingStrings = OnboardingStrings {
-  welcome_sources: "\n歡迎使用 spotatui！請選擇音樂來源：",
-  welcome_source: "\n歡迎使用 spotatui！請選擇音樂來源：\n",
+  welcome_sources: "\n歡迎使用 bspot！請選擇音樂來源：",
+  welcome_source: "\n歡迎使用 bspot！請選擇音樂來源：\n",
   switch_sources: "隨時可在 `d` 選單中新增或切換來源。",
   picker_keys: "↑/↓ 移動 · space 選取 · enter 確認 · esc 略過",
   choose_template: "\n請選擇（1-{max}）： ",
@@ -182,8 +182,8 @@ pub const ZH_HANT: OnboardingStrings = OnboardingStrings {
   config_save_failed_template: "無法儲存 {path}：{error}",
   setting_up_sources: "\n正在設定其他來源，接著登入 Spotify…\n",
   starting_source_template:
-    "\n正在以 {source} 為來源啟動 spotatui。隨時按 `d` 切換來源或登入 Spotify。\n",
-  qobuz_setup: "\nQobuz 設定：spotatui 將透過瀏覽器登入（需要付費訂閱 Qobuz）。",
+    "\n正在以 {source} 為來源啟動 bspot。隨時按 `d` 切換來源或登入 Spotify。\n",
+  qobuz_setup: "\nQobuz 設定：bspot 將透過瀏覽器登入（需要付費訂閱 Qobuz）。",
   fetching_qobuz_constants: "正在取得 Qobuz 網頁播放器參數… ",
   ok: "完成",
   failed_template: "失敗：{error}",

@@ -728,7 +728,7 @@ pub struct StreamingConfig {
 impl Default for StreamingConfig {
   fn default() -> Self {
     Self {
-      device_name: "spotatui".to_string(),
+      device_name: "bspot".to_string(),
       bitrate: 320,
       audio_cache: false,
       audio_cache_limit: None,
@@ -1755,8 +1755,8 @@ mod tests {
 
   #[test]
   fn device_id_persists_across_calls() {
-    let dir = std::env::temp_dir().join(format!("spotatui_device_id_test_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("streaming_cache");
 
     let first = get_or_create_device_id(Some(&dir)).unwrap().unwrap();
     let second = get_or_create_device_id(Some(&dir)).unwrap().unwrap();
@@ -1767,8 +1767,6 @@ mod tests {
         .trim(),
       first
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
   }
 
   #[test]

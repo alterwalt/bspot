@@ -39,7 +39,7 @@ impl CliApp {
     super::util::render_format(&format, &values, &self.config)
   }
 
-  // spotatui playback -t
+  // bspot-tui playback -t
   pub async fn toggle_playback(&mut self) {
     let context = self.net.app.lock().await.current_playback_context.clone();
     if let Some(c) = context {
@@ -54,7 +54,7 @@ impl CliApp {
       .await;
   }
 
-  // spotatui pb --share-track (share the current playing song)
+  // bspot-tui pb --share-track (share the current playing song)
   // Basically copy-pasted the 'copy_song_url' function
   pub async fn share_track_or_episode(&mut self) -> Result<String> {
     let app = self.net.app.lock().await;
@@ -66,7 +66,7 @@ impl CliApp {
     )
   }
 
-  // spotatui pb --share-album (share the current album)
+  // bspot-tui pb --share-album (share the current album)
   // Basically copy-pasted the 'copy_album_url' function
   pub async fn share_album_or_show(&mut self) -> Result<String> {
     let app = self.net.app.lock().await;
@@ -78,7 +78,7 @@ impl CliApp {
     )
   }
 
-  // spotatui ... -d ... (specify device to control)
+  // bspot-tui ... -d ... (specify device to control)
   pub async fn set_device(&mut self, name: String) -> Result<()> {
     let mut app = self.net.app.lock().await;
     let id = {
@@ -91,7 +91,7 @@ impl CliApp {
     Ok(())
   }
 
-  // spotatui list/search --limit LIMIT (set max search limit)
+  // bspot-tui list/search --limit LIMIT (set max search limit)
   pub async fn update_query_limits(&mut self, max: &str, ceiling: u32) -> Result<u32> {
     let num = parse_query_limit(max, ceiling)?;
 
@@ -119,7 +119,7 @@ impl CliApp {
     Ok(())
   }
 
-  // spotatui playback --next / --previous
+  // bspot-tui playback --next / --previous
   pub async fn jump(&mut self, d: &JumpDirection) {
     match d {
       JumpDirection::Next => self.net.handle_network_event(IoEvent::NextTrack).await,
@@ -127,7 +127,7 @@ impl CliApp {
     }
   }
 
-  // spotatui list ...
+  // bspot-tui list ...
   pub async fn list(&mut self, item: Type, format: &str, limit: usize) -> String {
     match item {
       Type::Device => {
@@ -203,7 +203,7 @@ impl CliApp {
     }
   }
 
-  // spotatui list --playlist-tracks URI [--limit N]
+  // bspot-tui list --playlist-tracks URI [--limit N]
   pub async fn list_playlist_tracks(
     &mut self,
     uri: &str,
@@ -231,7 +231,7 @@ impl CliApp {
     )
   }
 
-  // spotatui playback --transfer DEVICE
+  // bspot-tui playback --transfer DEVICE
   pub async fn transfer_playback(&mut self, device: &str) -> Result<()> {
     let id = {
       let app = self.net.app.lock().await;
@@ -296,7 +296,7 @@ impl CliApp {
     Ok(())
   }
 
-  // spotatui playback --like / --dislike / --shuffle / --repeat
+  // bspot-tui playback --like / --dislike / --shuffle / --repeat
   pub async fn mark(&mut self, flag: Flag) -> Result<()> {
     let c = {
       let app = self.net.app.lock().await;
@@ -352,7 +352,7 @@ impl CliApp {
     Ok(())
   }
 
-  // spotatui playback -s
+  // bspot-tui playback -s
   pub async fn get_status(&mut self, format: String) -> Result<String> {
     // Update info on current playback
     self
@@ -415,7 +415,7 @@ impl CliApp {
     Ok(self.format_output(format, hs))
   }
 
-  // spotatui play -u URI
+  // bspot-tui play -u URI
   pub async fn play_uri(&mut self, uri: String, queue: bool, random: bool) {
     let offset = if random {
       // Only works with playlists for now
@@ -504,7 +504,7 @@ impl CliApp {
     }
   }
 
-  // spotatui play -n NAME ...
+  // bspot-tui play -n NAME ...
   pub async fn play(&mut self, name: String, item: Type, queue: bool, random: bool) -> Result<()> {
     let source_rev = self.net.app.lock().await.source_revision();
     self
@@ -524,7 +524,7 @@ impl CliApp {
     Ok(())
   }
 
-  // spotatui search SEARCH ...
+  // bspot-tui search SEARCH ...
   pub async fn query(&mut self, search: String, format: String, item: Type) -> String {
     let source_rev = self.net.app.lock().await.source_revision();
     self
